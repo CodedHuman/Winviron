@@ -1,10 +1,10 @@
 use std::f64::consts::TAU;
 
 use super::{
-    Canvas, HEIGHT, SCALE, Scene, WIDTH,
+    Canvas, DESIGN_HEIGHT as HEIGHT, DESIGN_WIDTH as WIDTH, SCALE, Scene,
     buildings::{FARM, LODGES, TOWN},
     grain, mix,
-    people::Person,
+    people::{Facing, Person},
     scenes::{FARM_MILL, FOREST_FIRE, Palette, Point, SNOW_FIRE, TOWN_LAMPS, canal_center},
 };
 
@@ -24,7 +24,7 @@ struct Stop(Point, Activity);
 #[derive(Clone, Copy)]
 struct Actor {
     at: Point,
-    facing: i32,
+    facing: Facing,
     activity: Activity,
     beat: f64,
     outfit: usize,
@@ -71,7 +71,13 @@ fn actor(route: &[Stop], seconds: f64, outfit: usize, speed: f64) -> Actor {
         let y = (f64::from(SCALE) * (f64::from(y) + f64::from(dy) * f)).round() as i32;
         return Actor {
             at: (x, y),
-            facing: if dx < 0 { -1 } else { 1 },
+            facing: if waiting && from.1 == Activity::Fish {
+                Facing::East
+            } else if waiting && from.1 == Activity::Water {
+                Facing::North
+            } else {
+                Facing::from_movement(dx, dy)
+            },
             activity: if waiting || from.1 == Activity::Skate {
                 from.1
             } else {
@@ -96,21 +102,21 @@ fn people<const N: usize>(c: &mut Canvas, p: Palette, mut actors: [Actor; N], t:
             person.activity == Activity::Skate,
         );
         let (x, y) = person.at;
-        let side = person.facing;
+        let side = if person.facing == Facing::West { -1 } else { 1 };
         match person.activity {
             Activity::Fish => {
                 let twitch = (t * 2.1).sin() as i32;
                 c.stroke(
                     x + side * 9,
-                    y - 14,
+                    y - 9,
                     x + side * 19,
-                    y - 21 + twitch,
+                    y - 16 + twitch,
                     2,
                     p.tone(0xc69b72),
                 );
                 c.stroke(
                     x + side * 19,
-                    y - 21 + twitch,
+                    y - 16 + twitch,
                     x + side * 23,
                     y + 1,
                     1,
@@ -120,16 +126,16 @@ fn people<const N: usize>(c: &mut Canvas, p: Palette, mut actors: [Actor; N], t:
             }
             Activity::Water => {
                 let can = p.tone(0x9dbccc);
-                c.pixel_ellipse(x + side * 12, y - 13, 5, 3, can);
-                c.stroke(x + side * 13, y - 13, x + side * 19, y - 15, 2, can);
+                c.pixel_ellipse(x + side * 12, y - 8, 5, 3, can);
+                c.stroke(x + side * 13, y - 8, x + side * 19, y - 10, 2, can);
                 for i in 0..5 {
                     let fall = (t * 18.0 + f64::from(i * 5)).rem_euclid(14.0) as i32;
-                    c.pixel_rect(x + side * (20 + fall / 3), y - 15 + fall, 1, 2, can);
+                    c.pixel_rect(x + side * (20 + fall / 3), y - 10 + fall, 1, 2, can);
                 }
             }
             Activity::Browse => {
-                c.pixel_rect(x + side * 9, y - 14, 4, 4, p.tone(0xebc588));
-                c.pixel_rect(x + side * 9, y - 14, 4, 1, p.light);
+                c.pixel_rect(x + side * 9, y - 9, 4, 4, p.tone(0xebc588));
+                c.pixel_rect(x + side * 9, y - 9, 4, 1, p.light);
             }
             Activity::Rest | Activity::Walk | Activity::Skate => {}
         }
@@ -161,7 +167,28 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
         let x = (canal_center(boat_y) * f64::from(SCALE)).round() as i32;
         let y = (boat_y * f64::from(SCALE)).round() as i32;
         let hull = p.tone(0x93694e);
-        c.pixel_ellipse(x, y + 4, 13, 18, mix(p.water, p.grass, 59));
+        let wake = mix(p.water, p.grass, 117);
+        let stern = if (t * 0.15).cos() > 0.0 { -1 } else { 1 };
+        for lap in 0..3 {
+            let depth = 16 + lap * 6;
+            let span = 8 + lap * 3;
+            c.stroke(
+                x - span,
+                y + (depth + 2) * stern,
+                x,
+                y + depth * stern,
+                1,
+                wake,
+            );
+            c.stroke(
+                x,
+                y + depth * stern,
+                x + span,
+                y + (depth + 2) * stern,
+                1,
+                wake,
+            );
+        }
         c.pixel_polygon(
             [
                 (x, y - 16),
@@ -173,9 +200,16 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
             ],
             hull,
         );
-        c.pixel_rect(x - 5, y - 9, 11, 18, p.tone(0xbd8f66));
-        c.pixel_ellipse(x, y - 7, 4, 4, p.tone(0x765664));
-        c.pixel_rect(x - 2, y + 6, 4, 4, p.window());
+        let deck = p.tone(0xbc9674);
+        c.pixel_rect(x - 5, y - 9, 11, 18, deck);
+        for slat in [-7, -3, 1, 5] {
+            c.pixel_rect(x - 5, y + slat, 11, 1, mix(deck, hull, 95));
+        }
+        c.pixel_rect(x - 6, y - 6, 2, 11, mix(deck, p.light, 63));
+        c.pixel_rect(x + 5, y - 6, 2, 11, p.tone(0x684a48));
+        c.pixel_ellipse(x, y - 5, 4, 4, p.tone(0x765664));
+        c.pixel_rect(x - 2, y + 5, 5, 5, hull);
+        c.pixel_rect(x - 1, y + 6, 3, 3, p.window());
         let swing = (t * 3.7).sin();
         c.stroke(
             x - 12,
@@ -307,24 +341,28 @@ fn duck(c: &mut Canvas, at: (f64, f64), east: bool, size: f64, p: Palette) {
     let width = (10.0 * size) as i32;
     let direction = if east { 1 } else { -1 };
     let down = p.tone(0xf2d3a4);
-    c.pixel_ellipse(
-        x - 3 * direction,
-        y + 2,
-        width + 6,
-        2,
-        mix(p.water, p.grass, 103),
-    );
-    c.pixel_ellipse(x, y - 2, width, 4, down);
-    c.pixel_ellipse(x - direction * 3, y - 4, width - 4, 2, p.light);
-    c.pixel_ellipse(x + direction * (width - 3), y - 6, 4, 4, p.tone(0xf5dea9));
-    c.pixel_rect(x + direction * width, y - 7, 2, 2, p.shadow);
-    c.pixel_rect(
-        x + direction * (width + 2) - 1,
-        y - 5,
-        4,
-        2,
-        p.tone(0xeaa16e),
-    );
+    let cream = p.tone(if size < 1.0 { 0xf4d287 } else { 0xf5e3c3 });
+    let shade = mix(down, p.tone(0xad8867), 117);
+    let tail = x - direction * width;
+    let crest = x + direction * (width - 3);
+    let wake = mix(p.water, p.grass, 104);
+    for i in [0, 1] {
+        c.stroke(
+            tail - direction * (5 + i * 4),
+            y + 3 + i * 2,
+            x,
+            y + 3 + i * 2,
+            1,
+            wake,
+        );
+    }
+    c.pixel_ellipse(x, y, width, 5, shade);
+    c.pixel_ellipse(x - direction, y - 2, width - 1, 4, down);
+    c.pixel_ellipse(x - direction * 2, y - 3, (width - 3).max(2), 2, cream);
+    c.pixel_rect(tail - 1, y - 2, 3, 2, cream);
+    c.pixel_ellipse(crest, y - 4, 4, 4, cream);
+    c.pixel_rect(crest + direction, y - 6, 2, 1, p.shadow);
+    c.pixel_rect(crest + direction * 4 - 1, y - 4, 4, 2, p.tone(0xe9a16b));
 }
 
 fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
@@ -398,7 +436,11 @@ fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
         c.pixel_rect(x + side * 6, y - 2, 2, 4, p.shadow);
         c.pixel_rect(x - side * 4, y - 2, 2, 4, p.shadow);
         c.pixel_ellipse(x, y - 5, 11, 6, wool);
-        c.pixel_ellipse(x - 4, y - 8, 5, 3, p.tone(0xf0e6c8));
+        let fleece = p.tone(0xf0e6c8);
+        for (dx, dy, r) in [(-6, -6, 4), (-3, -9, 4), (2, -8, 5), (6, -5, 4), (0, -4, 3)] {
+            c.pixel_ellipse(x + dx, y + dy, r, 3, fleece);
+            c.pixel_rect(x + dx - 1, y + dy - 1, 2, 1, mix(fleece, p.light, 82));
+        }
         let graze = if ((t + f64::from(i)) * 0.9).sin() > 0.4 {
             3
         } else {
@@ -406,15 +448,19 @@ fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
         };
         c.pixel_ellipse(x + side * 9, y - 7 + graze, 4, 4, p.tone(0x957f6c));
         c.pixel_rect(x + side * 10, y - 8 + graze, 1, 1, p.light);
+        c.pixel_rect(x + side * 6, y - 11 + graze, 3, 2, wool);
     }
     for i in 0..3 {
         let a = t * 1.5 + f64::from(i) * 2.1;
         let east = if a.cos() >= 0.0 { 1 } else { -1 };
         let x = (30 + 6 * i) * SCALE + (a.sin() * 12.0) as i32;
         let y = (78 + i * 4) * SCALE + ((a * 1.4).cos() * 5.0) as i32;
-        c.pixel_ellipse(x, y, 6, 4, p.tone(0xe6bd8f));
+        c.pixel_ellipse(x, y + 1, 6, 3, p.shadow);
+        c.pixel_ellipse(x, y - 1, 6, 4, p.tone(0xe6bd8f));
+        c.pixel_ellipse(x - 2 * east, y - 2, 3, 2, p.tone(0xc38b6c));
         c.pixel_ellipse(x + east * 4, y - 3, 3, 3, p.tone(0xf5dcb5));
         c.pixel_rect(x + east * 6, y - 3, 2, 1, p.tone(0xe79477));
+        c.pixel_rect(x + east * 4, y - 6, 2, 2, p.tone(0xc86f6c));
     }
     smoke(c, FARM.chimney(), t, p);
 }

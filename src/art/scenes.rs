@@ -1,8 +1,7 @@
 use super::{
-    Canvas, Color, Light, SCALE, Scene, WIDTH as PIXELS, WORLD_HEIGHT as HEIGHT,
-    WORLD_WIDTH as WIDTH,
+    Canvas, Color, Light, SCALE, Scene, WORLD_HEIGHT as HEIGHT, WORLD_WIDTH as WIDTH,
     buildings::{FARM, LODGES, TOWN},
-    grain, mix,
+    grain, mix, props,
 };
 
 pub(super) type Point = (i32, i32);
@@ -23,8 +22,8 @@ impl Palette {
     pub fn tone(self, color: Color) -> Color {
         match self.lighting {
             Light::Day | Light::Local => color,
-            Light::Dusk => mix(color, 0x594264, 90),
-            Light::Night => mix(color, 0x243457, 158),
+            Light::Dusk => mix(color, 0x52345c, 68),
+            Light::Night => mix(color, 0x263557, 139),
         }
     }
 
@@ -39,10 +38,10 @@ impl Palette {
 
 pub(super) fn palette(scene: Scene, lighting: Light) -> Palette {
     let (ground, grass, leaf, shadow, path, water) = match scene {
-        Scene::Town => (0x74846a, 0xa9ab75, 0x5d886c, 0x4d6263, 0xc7ab91, 0x558891),
-        Scene::Forest => (0x587961, 0x849d67, 0x4f8266, 0x344e54, 0xb49b73, 0x487f83),
-        Scene::Meadow => (0x959f65, 0xc0bd78, 0x728d5c, 0x646e53, 0xceae7b, 0x6d9a8c),
-        Scene::Snow => (0xc9d5dc, 0xe2e4e1, 0x68928c, 0x7c9eaf, 0xadbfcc, 0x91b7ce),
+        Scene::Town => (0x71875e, 0xb1ad72, 0x51846a, 0x3b5b59, 0xd0aa89, 0x4b8693),
+        Scene::Forest => (0x506f56, 0x8d9e67, 0x527e65, 0x304951, 0xb6a076, 0x447d77),
+        Scene::Meadow => (0x8d9b5d, 0xcac17b, 0x68844c, 0x616846, 0xd8b582, 0x6d9a8c),
+        Scene::Snow => (0xc3d5db, 0xeee6dd, 0x5f938d, 0x7294a9, 0xb2c0cc, 0x8aaec6),
     };
     let base = Palette {
         ground,
@@ -138,11 +137,11 @@ fn path(c: &mut Canvas, nodes: &[Point], radius: i32, p: Palette, stone: bool) {
             for x in (y % 2 * 3..WIDTH).step_by(6) {
                 for dx in 0..5 * SCALE {
                     let px = x * SCALE + dx;
-                    if px < PIXELS && c.pixels[(y * SCALE * PIXELS + px) as usize] == p.path {
+                    if c.sample(px, y * SCALE) == Some(p.path) {
                         c.pixel_rect(px, y * SCALE, 1, 1, mix(p.path, edge, 135));
                     }
                 }
-                if c.pixels[(y * SCALE * PIXELS + x * SCALE) as usize] == p.path {
+                if c.sample(x * SCALE, y * SCALE) == Some(p.path) {
                     c.pixel_rect(x * SCALE, y * SCALE + 1, 1, 2 * SCALE, edge);
                 }
             }
@@ -165,91 +164,110 @@ fn plaza(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, p: Palette) {
 }
 
 fn tree(c: &mut Canvas, x: i32, y: i32, r: i32, p: Palette, pine: bool, snow: bool) {
-    let edge = mix(p.shadow, p.leaf, 39);
-    let leaf = p.leaf;
-    let highlight = mix(leaf, p.grass, 88);
-    c.ellipse(
-        x + 4,
-        y + 5,
-        r + 6,
-        (r * 3 / 5).max(3),
-        mix(p.ground, p.shadow, 111),
-    );
-    c.ellipse(x + 3, y + 3, r + 3, (r / 2).max(3), p.shadow);
-    c.rect(x - 2, y - 3, 4, 8, p.tone(0x886d5b));
-    c.pixel_rect(x * SCALE - 3, y * SCALE + 1, 2, 3 * SCALE, p.tone(0xb0916e));
+    let edge = mix(p.shadow, p.leaf, 43);
+    let leaf = mix(p.leaf, p.shadow, grain(x, y) % 43);
+    let pale = mix(leaf, p.grass, 88);
+    let reach = r * 3 / 4;
+    c.ellipse(x + 3, y + 4, r + 4, reach, mix(p.ground, p.shadow, 128));
+    c.ellipse(x + 2, y + 1, r, reach, p.shadow);
+    c.rect(x - 1, y, 3, 4, p.tone(0x8e6b55));
     if pine {
-        for i in (0..3).rev() {
-            let width = r * (5 + i) / 8;
-            let top = y - r - r / 3 + i * r / 3;
-            let foot = top + r * 3 / 4 + i * 2;
+        for layer in 0..3 {
+            let rr = r * (6 - layer) / 6;
+            let yy = y - layer * (r / 6) - r / 4;
+            let crown = [
+                (x - 1, yy - rr),
+                (x + rr / 3, yy - rr / 2),
+                (x + rr - 1, yy - rr / 3),
+                (x + rr / 2, yy + rr / 8),
+                (x + rr * 3 / 4, yy + rr / 2),
+                (x + rr / 4, yy + rr / 3),
+                (x, yy + rr * 2 / 3),
+                (x - rr / 4, yy + rr / 3),
+                (x - rr * 3 / 4, yy + rr / 2),
+                (x - rr / 2, yy),
+                (x - rr, yy - rr / 4),
+                (x - rr / 3, yy - rr / 2),
+            ];
+            c.polygon(crown.map(|(x, y)| (x + 1, y + 2)), edge);
+            c.polygon(
+                crown,
+                if layer == 0 {
+                    mix(leaf, edge, 60)
+                } else {
+                    leaf
+                },
+            );
+            let lit = if snow {
+                mix(p.grass, p.shadow, (2 - layer) as u32 * 34)
+            } else {
+                pale
+            };
             c.polygon(
                 [
-                    (x, top),
-                    (x - width, foot - 2),
-                    (x - width / 3, foot),
-                    (x + width / 3, foot + 1),
-                    (x + width, foot - 2),
+                    (x - 1, yy - rr + 1),
+                    (x - rr / 3, yy - 2),
+                    (x - rr * 2 / 3, yy - rr / 4 - 1),
+                    (x - rr / 4, yy - rr / 2),
                 ],
-                edge,
+                lit,
             );
-            c.polygon(
-                [
-                    (x - 1, top + 2),
-                    (x - width + 1, foot - 3),
-                    (x - width / 3, foot - 2),
-                    (x + width / 2, foot - 1),
-                    (x + width / 3, foot - 4),
-                ],
-                leaf,
-            );
-            c.polygon(
-                [
-                    (x - 1, top + 2),
-                    (x - width / 2, foot - 5),
-                    (x - width / 5, foot - 4),
-                    (x + width / 4, foot - 5),
-                    (x + width / 4, foot - 6),
-                ],
-                if snow { p.grass } else { highlight },
-            );
+            c.line(x - rr / 3, yy + rr / 5, x, yy + rr / 3, lit);
+            if snow {
+                c.polygon(
+                    [
+                        (x - rr / 3, yy + rr / 6),
+                        (x, yy + rr / 5),
+                        (x + rr / 4, yy + rr / 4),
+                        (x - rr / 8, yy + rr / 3),
+                    ],
+                    lit,
+                );
+            }
             c.pixel_rect(
-                (x - width / 3) * SCALE,
-                (foot - 4) * SCALE,
-                width * SCALE / 2,
+                x * SCALE + 2,
+                (yy - rr / 4) * SCALE,
+                (rr * SCALE / 3).max(1),
                 1,
-                highlight,
+                lit,
             );
         }
     } else {
-        let crown = y - r / 3;
-        for (dx, dy, rz) in [
-            (-r / 2, 1, 6),
-            (r / 2, 0, 6),
-            (0, r / 5, 9),
-            (-r / 3, -r / 2, 7),
-            (r / 3, -r / 2, 7),
-            (0, -r / 3, 8),
+        let cy = y - r / 4;
+        for (dx, dy, radii) in [
+            (-5, -1, 7),
+            (5, 1, 7),
+            (0, 4, 8),
+            (-5, -5, 6),
+            (3, -6, 7),
+            (1, -2, 8),
         ] {
-            let rx = (r * rz / 13).max(3);
+            let xx = x + dx * r / 11;
+            let yy = cy + dy * r / 13;
+            let rx = (r * radii / 13).max(3);
             let ry = (rx * 3 / 4).max(2);
-            c.ellipse(x + dx + 1, crown + dy + 2, rx + 1, ry + 1, edge);
-            c.ellipse(x + dx, crown + dy, rx, ry, leaf);
-            c.ellipse(
-                x + dx - 1,
-                crown + dy - 2,
-                (rx - 2).max(2),
-                (ry - 3).max(1),
-                highlight,
+            c.ellipse(xx + 1, yy + 1, rx + 1, ry + 1, edge);
+            c.ellipse(xx, yy, rx, ry, leaf);
+            c.polygon(
+                [
+                    (xx - rx + 1, yy),
+                    (xx - rx / 2, yy - ry + 1),
+                    (xx + rx / 4, yy - ry + 1),
+                    (xx + rx / 2, yy - ry / 2),
+                    (xx, yy + 1),
+                    (xx - rx / 2, yy + 2),
+                ],
+                pale,
             );
             for col in -rx / 2..rx / 2 {
-                let g = grain(x + col + dx, crown + dy);
+                let fleck = grain(xx + col, yy);
+                let py = yy * SCALE - (fleck % (ry as u32 * SCALE as u32)).div_euclid(2) as i32;
                 c.pixel_rect(
-                    (x + dx + col) * SCALE,
-                    (crown + dy - 1) * SCALE - (g % 6) as i32,
-                    2 + (g % 3) as i32,
+                    (xx + col) * SCALE,
+                    py,
+                    2 + (fleck % 4) as i32,
                     1,
-                    mix(highlight, p.grass, g % 86),
+                    mix(pale, p.grass, fleck % 117),
                 );
             }
         }
@@ -302,7 +320,7 @@ fn water_lines(c: &mut Canvas, area: (i32, i32, i32, i32), p: Palette) {
             let g = grain(left, row);
             let from = left + (g % 21) as i32;
             for col in from..from + 4 + (g % 17) as i32 {
-                if col < PIXELS && c.pixels[(row * PIXELS + col) as usize] == p.water {
+                if c.sample(col, row) == Some(p.water) {
                     c.pixel_rect(col, row, 1, 1, tint);
                 }
             }
@@ -472,6 +490,26 @@ fn town(c: &mut Canvas, p: Palette) {
     c.ellipse(107, 88, 8, 5, mix(p.path, p.grass, 124));
     c.ellipse(107, 88, 6, 3, p.water);
     c.rect(106, 84, 2, 4, p.path);
+    props::bunting(c, (79, 66), 58, p);
+    props::planter(c, (24, 46), 12, 0xda8f90, p);
+    props::planter(c, (113, 48), 15, 0xb7a1cc, p);
+    props::planter(c, (209, 48), 15, 0xe3a479, p);
+    props::planter(c, (81, 104), 19, 0xe8ada4, p);
+    props::planter(c, (121, 104), 14, 0xe3ae82, p);
+    props::crate_of(c, (77, 79), 0xd99165, p);
+    props::crate_of(c, (130, 79), 0xd5a0b2, p);
+    props::bench(c, (109, 109), p, false);
+    plaza(c, 226, 96, 24, 20, p);
+    for (x, y) in [(233, 101), (243, 109)] {
+        let wood = p.tone(0x8d6455);
+        c.ellipse(x + 1, y + 1, 4, 3, p.shadow);
+        c.ellipse(x, y, 4, 3, wood);
+        c.ellipse(x, y - 1, 3, 2, mix(wood, p.light, 104));
+        c.pixel_ellipse(x * SCALE + 3, y * SCALE - 2, 3, 2, p.tone(0xf0d5bb));
+        c.rect(x - 5, y + 1, 2, 2, wood);
+        c.rect(x + 4, y - 1, 2, 2, wood);
+    }
+    props::planter(c, (228, 115), 20, 0xd9a695, p);
     for (x, y) in TOWN_LAMPS {
         lamp(c, (x, y), p);
     }
@@ -547,6 +585,35 @@ fn forest(c: &mut Canvas, p: Palette) {
             c.pixel_ellipse(x * SCALE, y * SCALE - 2, 3, 2, p.tone(0xe2a7b4));
         }
     }
+    for shore in [
+        (126, 34),
+        (179, 29),
+        (201, 48),
+        (210, 65),
+        (207, 87),
+        (186, 100),
+        (145, 104),
+        (116, 88),
+    ] {
+        props::reeds(c, shore, p);
+    }
+    for (x, y, r) in [
+        (116, 91, 6),
+        (134, 107, 7),
+        (201, 93, 5),
+        (211, 81, 4),
+        (82, 119, 4),
+        (61, 76, 5),
+    ] {
+        props::rock(c, (x, y), r, p, false);
+    }
+    for (x, y) in [(136, 55), (183, 71), (172, 94)] {
+        c.ellipse(x, y, 4, 2, mix(p.leaf, p.water, 31));
+        c.polygon([(x, y), (x + 4, y - 2), (x + 5, y)], p.water);
+        c.pixel_ellipse(x * SCALE - 3, y * SCALE - 2, 3, 2, p.tone(0xddb1bd));
+    }
+    props::tent(c, (29, 76), p);
+    props::woodpile(c, (61, 98), p, false);
     campsite(c, FOREST_FIRE, p);
     flowers(c, (18, 73, 65, 23), p, &[0xe4b68b, 0xcaa6bc, 0xddd4a0], 21);
     flowers(c, (203, 47, 30, 36), p, &[0xedb6a4, 0xe7da9d], 26);
@@ -591,6 +658,15 @@ fn meadow(c: &mut Canvas, p: Palette) {
         ],
         mix(p.ground, p.grass, 92),
     );
+    for py in 116 * SCALE..HEIGHT * SCALE {
+        let along = f64::from(py) / f64::from(SCALE) - 116.0;
+        let center = (28.0 - along * 0.88 + (along * 0.24).sin() * 3.0) * f64::from(SCALE);
+        water(c, center as i32 - 13, center as i32 + 13, py, p, false);
+    }
+    for (x, y, size) in [(24, 120, 3), (22, 124, 3), (20, 128, 4)] {
+        props::rock(c, (x, y), size, p, false);
+    }
+    props::reeds(c, (15, 135), p);
     path(
         c,
         &[
@@ -612,27 +688,29 @@ fn meadow(c: &mut Canvas, p: Palette) {
         p,
         false,
     );
-    for (x, y, w, h, color) in [
-        (151, 13, 49, 42, 0xa58db2),
-        (207, 20, 36, 41, 0xd6ae72),
-        (73, 94, 57, 46, 0xc2a97b),
-        (139, 97, 45, 27, 0xaa8cbd),
-    ] {
-        let soil = p.tone(0x9e815e);
+    for (family, (x, y, w, h)) in [
+        (151, 13, 49, 42),
+        (207, 20, 36, 41),
+        (73, 94, 57, 46),
+        (139, 97, 45, 27),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let soil = p.tone(0xa18063);
         c.rect(x - 1, y - 1, w + 2, h + 2, p.shadow);
         c.rect(x, y, w, h, soil);
-        for row in (y + 4..y + h).step_by(6) {
-            c.rect(x + 2, row - 2, w - 4, 4, mix(soil, p.path, 104));
-            for col in (x + 5..x + w - 2).step_by(4) {
-                c.pixel_ellipse(col * SCALE, row * SCALE, 4, 3, p.tone(color));
-                c.pixel_rect(
-                    col * SCALE - 2,
-                    row * SCALE - 3,
-                    4,
-                    1,
-                    mix(p.tone(color), p.light, 48),
-                );
-                c.pixel_rect(col * SCALE, row * SCALE, 2, 3, p.leaf);
+        for row in (y + 4..y + h - 1).step_by(6) {
+            c.rect(x + 2, row - 2, w - 4, 4, mix(soil, p.path, 82));
+            c.pixel_rect(
+                (x + 2) * SCALE,
+                (row + 2) * SCALE,
+                (w - 4) * SCALE,
+                2,
+                mix(soil, p.shadow, 117),
+            );
+            for col in (x + 5..x + w - 2).step_by(if family == 1 { 6 } else { 5 }) {
+                props::crop(c, (col, row), family, p);
             }
         }
     }
@@ -668,13 +746,32 @@ fn meadow(c: &mut Canvas, p: Palette) {
         );
     }
     c.rect(mx - 2, my + 8, 4, 7, p.tone(0x856553));
+    props::planter(c, (44, 54), 12, 0xd8a490, p);
+    props::woodpile(c, (30, 48), p, false);
+    props::bench(c, (70, 58), p, false);
+    for (at, produce) in [
+        ((29, 68), 0xe4bd66),
+        ((35, 71), 0xd38b6a),
+        ((156, 58), 0xc59cb8),
+        ((166, 59), 0xd08a70),
+        ((207, 88), 0xcda56e),
+    ] {
+        props::crate_of(c, at, produce, p);
+    }
+    let (wx, wy) = (16, 105);
+    c.ellipse(wx + 2, wy + 2, 7, 6, p.shadow);
+    c.ellipse(wx, wy, 7, 5, mix(p.path, p.grass, 68));
+    c.ellipse(wx, wy, 5, 3, p.water);
+    c.rect(wx - 6, wy - 5, 2, 6, p.tone(0x876c53));
+    c.rect(wx + 5, wy - 5, 2, 6, p.tone(0x876c53));
+    c.rect(wx - 7, wy - 6, 15, 2, p.tone(0xb59367));
     fence(c, 194, 93, 57, 37, p);
     for (x, y, r) in [
         (4, 15, 14),
         (17, 31, 10),
         (89, 12, 9),
-        (2, 139, 16),
-        (17, 121, 11),
+        (0, 111, 10),
+        (32, 141, 9),
         (253, 14, 12),
         (253, 142, 14),
         (160, 139, 10),
@@ -689,11 +786,6 @@ fn meadow(c: &mut Canvas, p: Palette) {
         (176, 130, 62, 14),
     ] {
         flowers(c, plot, p, &[0xe4b97c, 0xe7a1ae, 0xf2dfad, 0xb6a7cf], 16);
-    }
-    for (x, y) in [(29, 68), (32, 71), (156, 59), (169, 59)] {
-        let box_color = p.tone(0xaf8062);
-        c.rect(x, y, 4, 4, box_color);
-        c.pixel_rect(x * SCALE, y * SCALE, 4 * SCALE, 2, p.path);
     }
 }
 
@@ -776,6 +868,29 @@ fn snow(c: &mut Canvas, p: Palette) {
     }
     for point in [(27, 87), (81, 76), (118, 109), (227, 60), (223, 128)] {
         lamp(c, point, p);
+    }
+    for (x, y, radius) in [
+        (22, 63, 7),
+        (26, 115, 7),
+        (64, 100, 5),
+        (108, 62, 5),
+        (132, 52, 6),
+        (194, 124, 6),
+        (226, 116, 5),
+        (210, 58, 5),
+    ] {
+        props::rock(c, (x, y), radius, p, true);
+    }
+    props::woodpile(c, (31, 57), p, true);
+    props::woodpile(c, (231, 43), p, true);
+    props::bench(c, (81, 102), p, true);
+    props::bench(c, (212, 124), p, true);
+    props::bunting(c, (130, 48), 41, p);
+    let track = mix(p.path, p.shadow, 71);
+    for step in 0..9 {
+        let x = (133 + step * 2) * SCALE;
+        let y = (118 + step) * SCALE;
+        c.pixel_ellipse(x, y + (step % 2) * 3, 2, 1, track);
     }
     campsite(c, SNOW_FIRE, p);
     let x = 99;

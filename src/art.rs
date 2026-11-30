@@ -1,13 +1,20 @@
 mod buildings;
 mod motion;
 mod people;
+mod props;
 mod scenes;
 
 const SCALE: i32 = 3;
 const WORLD_WIDTH: i32 = 256;
 const WORLD_HEIGHT: i32 = 144;
-pub const WIDTH: i32 = WORLD_WIDTH * SCALE;
-pub const HEIGHT: i32 = WORLD_HEIGHT * SCALE;
+const DESIGN_WIDTH: i32 = WORLD_WIDTH * SCALE;
+const DESIGN_HEIGHT: i32 = WORLD_HEIGHT * SCALE;
+pub const WIDTH: i32 = DESIGN_WIDTH * 5 / 6;
+pub const HEIGHT: i32 = DESIGN_HEIGHT * 5 / 6;
+
+fn raster(n: i32) -> i32 {
+    (n * 5).div_euclid(6)
+}
 pub type Color = u32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +189,16 @@ impl Canvas {
     }
 
     fn pixel_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
+        self.raster_rect(
+            raster(x),
+            raster(y),
+            raster(x + w) - raster(x),
+            raster(y + h) - raster(y),
+            color,
+        );
+    }
+
+    fn raster_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
         let left = x.clamp(0, WIDTH) as usize;
         let right = (x + w).clamp(0, WIDTH) as usize;
         if left < right {
@@ -197,10 +214,10 @@ impl Canvas {
     }
 
     fn pixel_ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
-        let ry = ry.max(1);
+        let (x, y, rx, ry) = (raster(x), raster(y), raster(rx), raster(ry).max(1));
         for dy in -ry..=ry {
             let span = (rx as f64 * (1.0 - (dy as f64 / ry as f64).powi(2)).sqrt()) as i32;
-            self.pixel_rect(x - span, y + dy, 2 * span + 1, 1, color);
+            self.raster_rect(x - span, y + dy, 2 * span + 1, 1, color);
         }
     }
 
@@ -209,6 +226,7 @@ impl Canvas {
     }
 
     fn pixel_polygon<const N: usize>(&mut self, vertices: [(i32, i32); N], color: Color) {
+        let vertices = vertices.map(|(x, y)| (raster(x), raster(y)));
         let top = vertices.iter().map(|&(_, y)| y).min().unwrap_or(0).max(0);
         let bottom = vertices
             .iter()
@@ -228,15 +246,26 @@ impl Canvas {
             }
             crossings[..count].sort_unstable();
             for &[left, right] in crossings[..count].as_chunks::<2>().0 {
-                self.pixel_rect(left, row, right - left + 1, 1, color);
+                self.raster_rect(left, row, right - left + 1, 1, color);
             }
         }
     }
 
+    fn pixel_index(x: i32, y: i32) -> Option<usize> {
+        if (0..DESIGN_WIDTH).contains(&x) && (0..DESIGN_HEIGHT).contains(&y) {
+            Some((raster(y) * WIDTH + raster(x)) as usize)
+        } else {
+            None
+        }
+    }
+
+    fn sample(&self, x: i32, y: i32) -> Option<Color> {
+        Self::pixel_index(x, y).map(|index| self.pixels[index])
+    }
+
     fn shade_pixel(&mut self, x: i32, y: i32, color: Color, alpha: u32) {
-        if (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
-            let pixel = &mut self.pixels[(y * WIDTH + x) as usize];
-            *pixel = mix(*pixel, color, alpha);
+        if let Some(index) = Self::pixel_index(x, y) {
+            self.pixels[index] = mix(self.pixels[index], color, alpha);
         }
     }
 
@@ -353,11 +382,13 @@ fn clock(canvas: &mut Canvas, time: Moment, view: Viewport) {
     const MONTHS: [&str; 12] = [
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ];
+    let left = (view.x * WORLD_WIDTH + WIDTH - 1) / WIDTH;
+    let top = (view.y * WORLD_HEIGHT + HEIGHT - 1) / HEIGHT;
     let view = Viewport {
-        x: (view.x + SCALE - 1) / SCALE,
-        y: (view.y + SCALE - 1) / SCALE,
-        w: (view.x + view.w) / SCALE - (view.x + SCALE - 1) / SCALE,
-        h: (view.y + view.h) / SCALE - (view.y + SCALE - 1) / SCALE,
+        x: left,
+        y: top,
+        w: (view.x + view.w) * WORLD_WIDTH / WIDTH - left,
+        h: (view.y + view.h) * WORLD_HEIGHT / HEIGHT - top,
     };
     let day = DAYS[usize::from(time.weekday) % DAYS.len()];
     let month = MONTHS[usize::from(time.month.saturating_sub(1)) % MONTHS.len()];
@@ -458,7 +489,7 @@ mod tests {
     #[test]
     fn portrait_crops_are_centered_and_keep_the_clock_visible() {
         let size = Viewport::cover(1080, 1920);
-        assert_eq!((size.x, size.y, size.w, size.h), (262, 0, 243, 432));
+        assert_eq!((size.x, size.y, size.w, size.h), (219, 0, 202, 360));
         let settings = Settings::default();
         let base = render(settings, Moment::SAMPLE, 0, size);
         let overlay = render(

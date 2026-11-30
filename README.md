@@ -12,10 +12,10 @@ Winviron brings small animated, angled top-down pixel-art scenes to your Windows
 
 | Scene | What you’ll find |
 | --- | --- |
-| **Lantern Town** | Canal footbridge, market stalls, browsing neighbors, and an occasional paper lantern release. |
-| **Fernwood Trail** | A woodland trail with fishing stops, a campfire, and ducks circling a lily pond. |
-| **Bramble Meadow** | Garden rows, walking farmers who water crops, and a pasture with grazing sheep. |
-| **Snowfall Hollow** | Snowy lodges, a skating loop, and wind gusts over a frozen pond. |
+| **Lantern Town** | Canal footbridge, flower boxes, a café terrace, and an occasional paper lantern release. |
+| **Fernwood Trail** | A wooded campsite with a pitched tent, fishing stops, and ducks circling a lily pond. |
+| **Bramble Meadow** | A farm with a creek, pumpkin and lavender beds, and a pasture with grazing sheep. |
+| **Snowfall Hollow** | Snowy lodges with stacked firewood, a skating loop, and gusts over a frozen pond. |
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">
@@ -55,7 +55,7 @@ cargo run --release --locked --example render -- town night lantern-town.png 192
 cargo test --locked --all-targets
 ```
 
-The renderer caches each preset’s backdrop, draws activities and effects into a reusable 768 × 432 frame, and scales it with nearest-neighbor sampling. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
+The renderer caches each preset’s backdrop, draws activities and effects into a reusable 640 × 360 frame, and scales it with nearest-neighbor sampling. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
 
 ## License
 

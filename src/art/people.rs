@@ -1,4 +1,32 @@
-use super::{Canvas, Color, mix, scenes::Palette};
+use super::{Canvas, Color, mix, raster, scenes::Palette};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Facing {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Facing {
+    pub fn from_movement(dx: i32, dy: i32) -> Self {
+        if dx.abs() > dy.abs() {
+            if dx < 0 { Self::West } else { Self::East }
+        } else if dy < 0 {
+            Self::North
+        } else {
+            Self::South
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Hat {
+    Beanie,
+    Hair,
+    Hood,
+    Straw,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Person {
@@ -6,38 +34,43 @@ pub(super) struct Person {
     hair: Color,
     coat: Color,
     accent: Color,
-    style: i32,
+    hat: Hat,
 }
+
+const FRONT: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohsssho", b"osdsdso", b".ossso."];
+const BACK: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohhhhho", b"ohhhhho", b".ohhho."];
+const SIDE: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohhhsso", b"ohssds.", b"..osso."];
+const JACKET: [&[u8]; 3] = [b".ocaco.", b"occacco", b".occco."];
 
 impl Person {
     pub const CAST: [Self; 4] = [
         Self {
-            skin: 0xeeb294,
-            hair: 0x6b463b,
-            coat: 0xc87868,
-            accent: 0xf2ce87,
-            style: 0,
+            skin: 0xf1bf9b,
+            hair: 0x795044,
+            coat: 0xb86260,
+            accent: 0xe5ad75,
+            hat: Hat::Beanie,
         },
         Self {
-            skin: 0xb77755,
-            hair: 0x402d37,
-            coat: 0x6caba1,
-            accent: 0xffbca5,
-            style: 1,
+            skin: 0xbc7a56,
+            hair: 0x4c333a,
+            coat: 0x658c7c,
+            accent: 0xd9ab87,
+            hat: Hat::Hair,
         },
         Self {
-            skin: 0xd69672,
-            hair: 0x634554,
-            coat: 0xa695cd,
-            accent: 0xe4d7a2,
-            style: 2,
+            skin: 0xd69776,
+            hair: 0x604957,
+            coat: 0x8d7aab,
+            accent: 0xe9c6a4,
+            hat: Hat::Hood,
         },
         Self {
-            skin: 0x995d48,
-            hair: 0x392b36,
-            coat: 0xb0b564,
-            accent: 0xeaa9ad,
-            style: 1,
+            skin: 0xa76748,
+            hair: 0x413037,
+            coat: 0x6b858f,
+            accent: 0xe7bc81,
+            hat: Hat::Straw,
         },
     ];
 
@@ -45,159 +78,107 @@ impl Person {
         &self,
         c: &mut Canvas,
         position: (i32, i32),
-        direction: i32,
+        facing: Facing,
         gait: f64,
         p: Palette,
         skating: bool,
     ) {
         let (x, y) = position;
-        let outline = mix(p.shadow, 0x2c2638, 151);
-        let cloth = p.tone(self.coat);
-        let shade = mix(cloth, outline, 88);
-        let seam = mix(cloth, p.light, 65);
+        let (cx, cy) = (raster(x), raster(y));
+        let outline = p.tone(0x473641);
+        let jacket = p.tone(self.coat);
+        let accent = p.tone(self.accent);
+        let hair = p.tone(self.hair);
         let skin = p.tone(self.skin);
-        let blush = mix(skin, 0xdc7b74, 88);
-        let accent = mix(self.accent, p.light, 47);
-        let step = (gait.sin() * if skating { 7.0 } else { 4.8 }).round() as i32;
-        let bob = (gait.sin().abs() * 2.0).round() as i32;
-        let cx = x + if skating { direction * 3 } else { 0 };
-        let top = y - 32 + bob + i32::from(self.style == 2) * 2;
-
-        c.pixel_ellipse(x, y + 1, 13, 2, mix(p.path, p.shadow, 164));
-        for (lane, swing) in [(-4, -step), (4, step)] {
-            let foot = x + lane + swing;
-            let ground = y - if swing * direction < 0 {
-                (swing.abs() / 2).min(2)
+        let bob = (gait.sin().abs() > 0.64) as i32;
+        let step = (gait.sin() * if skating { 2.4 } else { 1.4 }).round() as i32;
+        c.pixel_ellipse(x + 1, y + 1, 9, 3, mix(p.ground, p.shadow, 110));
+        for (side, shift) in [(-1, -step), (1, step)] {
+            let foot = cx
+                + side * 3
+                + if matches!(facing, Facing::East | Facing::West) {
+                    shift
+                } else {
+                    0
+                };
+            let depth = if matches!(facing, Facing::North | Facing::South) {
+                shift
             } else {
                 0
             };
-            c.pixel_polygon(
-                [
-                    (cx + lane - 3, y - 14),
-                    (cx + lane + 3, y - 14),
-                    (foot + 2, ground - 1),
-                    (foot - 3, ground - 1),
-                ],
-                outline,
-            );
-            c.pixel_rect(
-                foot - 3 + direction,
-                ground - 3,
-                8,
-                3,
-                mix(self.hair, outline, 58),
-            );
-            c.pixel_rect(foot - 2 + direction, ground - 2, 4, 1, seam);
+            c.raster_rect(foot - 1, cy - 3 + depth, 3, 3, outline);
             if skating {
-                c.pixel_rect(foot - 5, ground, 11, 1, 0xc1cad9);
+                c.raster_rect(foot - 2, cy + depth, 5, 1, 0xcfdae2);
             }
         }
-
-        c.pixel_polygon(
-            [
-                (cx - 6, top + 9),
-                (cx + 6, top + 9),
-                (cx + 10, y - 10),
-                (cx + 8, y - 7),
-                (cx - 8, y - 7),
-                (cx - 10, y - 10),
-            ],
-            outline,
-        );
-        c.pixel_polygon(
-            [
-                (cx - 6, top + 11),
-                (cx + 6, top + 11),
-                (cx + 8, y - 9),
-                (cx - 8, y - 9),
-            ],
-            cloth,
-        );
-        c.pixel_polygon(
-            [
-                (cx - 6, top + 12),
-                (cx - 1, top + 12),
-                (cx - 2, y - 9),
-                (cx - 8, y - 9),
-            ],
-            shade,
-        );
-        c.pixel_rect(cx + direction * 2, top + 14, 1, 9, shade);
-        c.pixel_rect(cx - 3, y - 13, 5, 1, seam);
-        for i in 0..3 {
-            c.pixel_rect(cx + direction * 3, top + 15 + i * 3, 2, 1, accent);
-        }
-        let hand = cx + direction * (7 + i32::from(skating) * 5) + (step / 2);
-        let sleeve = top + 14 + (step / 3);
-        c.pixel_polygon(
-            [
-                (cx + direction * 2, top + 12),
-                (cx + direction * 6, top + 11),
-                (hand + 2, sleeve + 6),
-                (hand - 2, sleeve + 6),
-            ],
-            seam,
-        );
-        c.pixel_ellipse(hand, sleeve + 6, 2, 2, skin);
-
-        c.pixel_ellipse(cx, top + 4, 7, 7, outline);
-        c.pixel_ellipse(cx + direction, top + 5, 6, 6, skin);
-        c.pixel_ellipse(cx + 5 * direction, top + 6, 3, 2, skin);
-        c.pixel_rect(cx + 4 * direction, top + 4, 2, 2, outline);
-        c.pixel_rect(cx + 2 * direction, top + 7, 3, 1, blush);
-        c.pixel_rect(cx + 4 * direction, top + 9, 2, 1, mix(skin, outline, 78));
-        c.pixel_rect(cx - direction * 5 - 1, top + 2, 3, 7, self.hair);
-
-        match self.style {
-            0 => {
-                c.pixel_ellipse(cx, top - 1, 8, 5, shade);
-                c.pixel_rect(cx - 7, top - 1, 15, 3, cloth);
-                c.pixel_rect(cx - 3, top - 5, 6, 2, seam);
-                c.pixel_rect(cx - 8, top + 1, 18, 2, accent);
-                if skating {
-                    c.pixel_ellipse(cx, top - 7, 3, 3, accent);
-                }
-            }
-            1 => {
-                c.pixel_ellipse(cx - 1, top, 7, 4, self.hair);
-                c.pixel_ellipse(cx - direction * 6, top + 5, 4, 5, self.hair);
-                c.pixel_rect(
-                    cx - direction * 3,
-                    top - 1,
-                    5,
+        let head = match facing {
+            Facing::North => BACK,
+            Facing::South => FRONT,
+            _ => SIDE,
+        };
+        let mirrored = facing == Facing::West;
+        for (row, line) in head.into_iter().chain(JACKET).enumerate() {
+            for (column, &cell) in line.iter().enumerate() {
+                let color = match cell {
+                    b'o' => outline,
+                    b'h' => hair,
+                    b's' => skin,
+                    b'd' => mix(skin, outline, 166),
+                    b'c' => jacket,
+                    b'a' => {
+                        if facing == Facing::North {
+                            jacket
+                        } else {
+                            accent
+                        }
+                    }
+                    _ => continue,
+                };
+                let column = if mirrored { 6 - column } else { column };
+                c.raster_rect(
+                    cx + column as i32 * 2 - 7,
+                    cy + row as i32 * 2 - 17 - bob,
                     2,
-                    mix(self.hair, p.light, 69),
+                    2,
+                    color,
                 );
-                c.pixel_rect(cx - direction * 7, top + 7, 3, 2, accent);
-            }
-            _ => {
-                c.pixel_ellipse(cx, top - 1, 6, 5, outline);
-                c.pixel_rect(cx - 5, top - 4, 10, 3, seam);
-                c.pixel_rect(cx - 9, top, 19, 3, cloth);
-                c.pixel_rect(cx - 7, top + 2, 15, 1, outline);
             }
         }
-        c.pixel_rect(cx - 7, top + 10, 14, 3, accent);
-        if skating || self.style == 0 {
-            let wind = (gait.sin() * 3.0).round() as i32;
-            c.pixel_polygon(
-                [
-                    (cx - direction * 4, top + 10),
-                    (cx - direction * (14 + wind), top + 9),
-                    (cx - direction * (14 + wind), top + 12),
-                    (cx - direction * 3, top + 14),
-                ],
-                accent,
-            );
-        } else if self.style == 1 {
-            c.pixel_rect(
-                cx - direction * 7 - 3,
-                top + 20,
-                8,
-                7,
-                mix(self.hair, p.light, 57),
-            );
-            c.pixel_rect(cx - direction * 7 - 1, top + 18, 4, 2, seam);
+        let top = cy - 17 - bob;
+        match self.hat {
+            Hat::Beanie => {
+                c.raster_rect(cx - 5, top - 1, 10, 4, jacket);
+                c.raster_rect(cx - 6, top + 3, 12, 2, accent);
+                c.raster_rect(cx - 1, top - 3, 3, 2, accent);
+            }
+            Hat::Hair => c.raster_rect(cx - 4, top + 1, 5, 2, mix(hair, p.light, 65)),
+            Hat::Hood => {
+                c.raster_rect(cx - 5, top - 1, 10, 4, jacket);
+                c.raster_rect(cx - 6, top + 2, 2, 5, jacket);
+                c.raster_rect(cx + 4, top + 2, 2, 5, jacket);
+            }
+            Hat::Straw => {
+                c.raster_rect(cx - 5, top - 2, 10, 5, mix(accent, p.light, 55));
+                c.raster_rect(cx - 8, top + 2, 16, 2, accent);
+                c.raster_rect(cx - 5, top + 1, 10, 1, hair);
+            }
         }
+        if facing == Facing::North && matches!(self.hat, Hat::Hair | Hat::Straw) {
+            c.raster_rect(cx - 3, cy - 7, 6, 4, accent);
+            c.raster_rect(cx - 2, cy - 4, 4, 1, outline);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walkers_use_all_four_views() {
+        assert!(Facing::from_movement(5, 1) == Facing::East);
+        assert!(Facing::from_movement(-5, 1) == Facing::West);
+        assert!(Facing::from_movement(1, 5) == Facing::South);
+        assert!(Facing::from_movement(1, -5) == Facing::North);
     }
 }
