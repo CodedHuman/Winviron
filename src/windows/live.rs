@@ -1,5 +1,7 @@
+mod present;
+
 use std::{
-    cell::RefCell,
+    hash::{DefaultHasher, Hash, Hasher},
     io,
     mem::size_of,
     ptr::{null, null_mut},
@@ -7,7 +9,10 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM},
-    Graphics::Gdi::*,
+    Graphics::{
+        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Gdi::*,
+    },
     UI::{
         HiDpi::{
             DPI_AWARENESS_CONTEXT, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
@@ -19,10 +24,13 @@ use windows_sys::core::BOOL;
 use winviron::art::{Animation, Canvas, Moment, Settings, Viewport, WIDTH};
 
 use super::wallpaper::wide;
+pub(super) use present::Backend;
+use present::Presenter;
 
 const CLASS: &str = "WinvironWallpaperSurface";
 const RAISE_DESKTOP: u32 = 0x052c;
 
+#[derive(Clone, Copy)]
 struct Host {
     parent: HWND,
     after: HWND,
@@ -33,7 +41,11 @@ struct Host {
 pub struct LiveWallpaper {
     window: HWND,
     host: Host,
-    surface: Box<RefCell<Surface>>,
+    animation: Box<Animation>,
+    view: Viewport,
+    presenter: Option<Presenter>,
+    progress: FrameProgress,
+    backend: Backend,
     bounds: RECT,
 }
 
@@ -60,9 +72,41 @@ impl Drop for DpiContext {
     }
 }
 
-struct Surface {
-    animation: Animation,
-    view: Viewport,
+#[derive(Default)]
+struct FrameProgress {
+    first_signature: Option<u64>,
+    running: bool,
+    frames_without_progress: u8,
+}
+
+impl FrameProgress {
+    fn observe(&mut self, canvas: &Canvas, accepted: bool) -> io::Result<bool> {
+        if accepted && self.running {
+            self.frames_without_progress = 0;
+            return Ok(false);
+        }
+        if accepted {
+            let mut hash = DefaultHasher::new();
+            canvas.pixels.hash(&mut hash);
+            let signature = hash.finish();
+            match self.first_signature {
+                None => self.first_signature = Some(signature),
+                Some(first) if first != signature => {
+                    self.running = true;
+                    self.frames_without_progress = 0;
+                    return Ok(true);
+                }
+                Some(_) => {}
+            }
+        }
+        self.frames_without_progress += 1;
+        if self.frames_without_progress >= 90 {
+            return Err(io::Error::other(
+                "Windows stopped accepting changing wallpaper frames",
+            ));
+        }
+        Ok(false)
+    }
 }
 
 impl LiveWallpaper {
@@ -71,13 +115,24 @@ impl LiveWallpaper {
         settings: Settings,
         now: Moment,
         time: f64,
+        force_layered: bool,
     ) -> io::Result<Self> {
         let hosts = find_hosts()?;
         let mut error = io::Error::other("Explorer has not created a wallpaper layer");
+        let backends = [
+            (!force_layered).then_some(Backend::DirectComposition),
+            Some(Backend::LayeredWindow),
+        ];
         for host in hosts.into_iter().flatten() {
-            match Self::attach_to(host, instance, settings, now, time) {
-                Ok(live) => return Ok(live),
-                Err(reason) => error = reason,
+            if unsafe { IsWindowVisible(host.parent) } == 0 {
+                error = io::Error::other("Explorer's wallpaper layer is hidden");
+                continue;
+            }
+            for backend in backends.into_iter().flatten() {
+                match Self::attach_to(host, backend, instance, settings, now, time) {
+                    Ok(live) => return Ok(live),
+                    Err(reason) => error = reason,
+                }
             }
         }
         Err(error)
@@ -85,6 +140,7 @@ impl LiveWallpaper {
 
     fn attach_to(
         host: Host,
+        backend: Backend,
         instance: HINSTANCE,
         settings: Settings,
         now: Moment,
@@ -96,9 +152,8 @@ impl LiveWallpaper {
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
         let view = Viewport::cover(width as u32, height as u32);
-        let mut animation = Animation::default();
+        let mut animation = Box::new(Animation::default());
         animation.draw(settings, now, time, view);
-        let surface = Box::new(RefCell::new(Surface { animation, view }));
         unsafe {
             let class_name = wide(CLASS);
             RegisterClassW(&WNDCLASSW {
@@ -107,10 +162,15 @@ impl LiveWallpaper {
                 lpszClassName: class_name.as_ptr(),
                 ..WNDCLASSW::default()
             });
-            let layered = host.layered;
+            let layered = host.layered || backend == Backend::LayeredWindow;
             let styles = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
             let window = CreateWindowExW(
-                styles | if layered { WS_EX_LAYERED } else { 0 },
+                styles
+                    | if layered {
+                        WS_EX_LAYERED
+                    } else {
+                        WS_EX_NOREDIRECTIONBITMAP
+                    },
                 class_name.as_ptr(),
                 null(),
                 WS_POPUP | WS_DISABLED,
@@ -126,18 +186,25 @@ impl LiveWallpaper {
             if window.is_null() {
                 return Err(window_error("Create window"));
             }
-            let live = Self {
+            let mut live = Self {
                 window,
                 host,
-                surface,
+                animation,
+                view,
+                presenter: None,
+                progress: FrameProgress::default(),
+                backend,
                 bounds,
             };
             SetWindowLongPtrW(
                 window,
                 GWLP_USERDATA,
-                std::ptr::from_ref(live.surface.as_ref()) as isize,
+                std::ptr::from_ref(live.animation.as_ref()) as isize,
             );
-            if layered && SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) == 0 {
+            if host.layered
+                && backend == Backend::DirectComposition
+                && SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) == 0
+            {
                 return Err(window_error("Set transparency"));
             }
             SetWindowLongPtrW(window, GWL_STYLE, (WS_CHILD | WS_DISABLED) as isize);
@@ -171,10 +238,18 @@ impl LiveWallpaper {
             {
                 return Err(window_error("Position behind icons"));
             }
-            InvalidateRect(window, null(), 0);
             if !live.in_order() {
                 return Err(io::Error::other("Explorer reordered the wallpaper window"));
             }
+            let mut client = RECT::default();
+            if GetClientRect(window, &mut client) == 0 {
+                return Err(window_error("Measure wallpaper frame"));
+            }
+            let mut presenter = Presenter::new(backend, window, client, view)?;
+            let frame = live.animation.current_frame();
+            let accepted = presenter.present(window, frame, view)?;
+            live.progress.observe(frame, accepted)?;
+            live.presenter = Some(presenter);
             Ok(live)
         }
     }
@@ -186,9 +261,10 @@ impl LiveWallpaper {
     }
 
     pub fn usable(&self) -> bool {
+        let _desktop_dpi = DpiContext::match_parent(self.host.parent);
         let bounds = primary_bounds();
         unsafe {
-            IsWindow(self.window) != 0
+            IsWindowVisible(self.window) != 0
                 && GetParent(self.window) == self.host.parent
                 && self.in_order()
                 && (bounds.left, bounds.top, bounds.right, bounds.bottom)
@@ -201,13 +277,16 @@ impl LiveWallpaper {
         }
     }
 
-    pub fn covered(&self) -> bool {
+    pub fn covered(&self, control_window: HWND) -> bool {
+        let _desktop_dpi = DpiContext::match_parent(self.host.parent);
         unsafe {
             let foreground = GetForegroundWindow();
             if foreground.is_null()
                 || foreground == self.host.parent
                 || foreground == GetShellWindow()
+                || foreground == control_window
                 || IsIconic(foreground) != 0
+                || IsWindowVisible(foreground) == 0
             {
                 return false;
             }
@@ -216,8 +295,24 @@ impl LiveWallpaper {
             let name = String::from_utf16_lossy(&name[..count.max(0) as usize]);
             if matches!(
                 name.as_str(),
-                "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                "WorkerW"
+                    | "Progman"
+                    | "SHELLDLL_DefView"
+                    | "SysListView32"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
             ) {
+                return false;
+            }
+            let mut cloaked = 0_u32;
+            if DwmGetWindowAttribute(
+                foreground,
+                DWMWA_CLOAKED as u32,
+                std::ptr::from_mut(&mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            ) >= 0
+                && cloaked != 0
+            {
                 return false;
             }
             let mut rect = RECT::default();
@@ -238,21 +333,31 @@ impl LiveWallpaper {
         }
     }
 
-    pub fn draw(&self, settings: Settings, now: Moment, time: f64) {
-        let mut surface = self.surface.borrow_mut();
-        let view = surface.view;
-        surface.animation.draw(settings, now, time, view);
-        unsafe {
-            InvalidateRect(self.window, null(), 0);
-        }
+    pub fn running(&self) -> bool {
+        self.progress.running
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    pub fn draw(&mut self, settings: Settings, now: Moment, time: f64) -> io::Result<bool> {
+        let frame = self.animation.draw(settings, now, time, self.view);
+        let accepted = self
+            .presenter
+            .as_mut()
+            .expect("mounted presenter")
+            .present(self.window, frame, self.view)?;
+        self.progress.observe(frame, accepted)
     }
 }
 
 impl Drop for LiveWallpaper {
     fn drop(&mut self) {
+        self.presenter.take();
         unsafe {
             if GetWindowLongPtrW(self.window, GWLP_USERDATA)
-                == std::ptr::from_ref(self.surface.as_ref()) as isize
+                == std::ptr::from_ref(self.animation.as_ref()) as isize
             {
                 SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
                 DestroyWindow(self.window);
@@ -422,6 +527,7 @@ unsafe extern "system" fn classic_worker(window: HWND, state: LPARAM) -> BOOL {
             previous = worker;
             GetWindowThreadProcessId(worker, &mut owner);
             if owner == search.explorer
+                && IsWindowVisible(worker) != 0
                 && covers_primary(worker)
                 && FindWindowExW(worker, null_mut(), icon_class.as_ptr(), null()).is_null()
             {
@@ -460,7 +566,7 @@ fn covers_primary(window: HWND) -> bool {
     area.left <= center_x && area.right > center_x && area.top <= center_y && area.bottom > center_y
 }
 
-pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) {
+pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) -> bool {
     // Pass the full height of a cropped top-down DIB so GDI does not need
     // to interpret a source Y offset.
     let rows = &canvas.pixels[(source.y * WIDTH) as usize..];
@@ -492,7 +598,7 @@ pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) {
             &bitmap,
             DIB_RGB_COLORS,
             SRCCOPY,
-        );
+        ) > 0
     }
 }
 
@@ -507,20 +613,6 @@ unsafe extern "system" fn surface_proc(
             WM_NCHITTEST => HTTRANSPARENT as LRESULT,
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => 1,
-            WM_PAINT => {
-                let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<Surface>;
-                let mut paint = PAINTSTRUCT::default();
-                let dc = BeginPaint(window, &mut paint);
-                if let Some(state) = state.as_ref()
-                    && let Ok(surface) = state.try_borrow()
-                {
-                    let mut target = RECT::default();
-                    GetClientRect(window, &mut target);
-                    blit(dc, surface.animation.current_frame(), target, surface.view);
-                }
-                EndPaint(window, &paint);
-                0
-            }
             _ => DefWindowProcW(window, message, wp, lp),
         }
     }
@@ -576,20 +668,51 @@ mod tests {
                 backdrop,
                 layered: true,
             };
-            let result =
-                LiveWallpaper::attach_to(host, instance, Settings::default(), Moment::SAMPLE, 0.0);
-            if let Ok(live) = &result {
+            let settings = Settings::default();
+            let result = LiveWallpaper::attach_to(
+                host,
+                Backend::LayeredWindow,
+                instance,
+                settings,
+                Moment::SAMPLE,
+                0.0,
+            );
+            if let Ok(mut live) = result {
                 assert_eq!(GetParent(live.window), parent);
                 assert_ne!(
                     GetWindowLongPtrW(live.window, GWL_EXSTYLE) as u32 & WS_EX_LAYERED,
                     0
                 );
                 assert!(live.in_order());
+                assert!(!live.running());
+                assert!(live.draw(settings, Moment::SAMPLE, 1.0).unwrap());
+                assert!(live.running());
+                assert!(!live.draw(settings, Moment::SAMPLE, 2.0).unwrap());
+                drop(live);
+            } else {
+                DestroyWindow(parent);
+                panic!(
+                    "Could not present to the layered wallpaper child: {}",
+                    result.err().unwrap()
+                );
             }
-            let mounted = result.map(drop);
             DestroyWindow(parent);
-            mounted.unwrap();
         }
+    }
+
+    #[test]
+    fn unchanged_or_deferred_frames_do_not_report_live_wallpaper() {
+        let mut canvas = Canvas { pixels: vec![0, 1] };
+        let mut progress = FrameProgress::default();
+        assert!(!progress.observe(&canvas, true).unwrap());
+        assert!(!progress.observe(&canvas, true).unwrap());
+        canvas.pixels[1] = 2;
+        assert!(!progress.observe(&canvas, false).unwrap());
+        assert!(progress.observe(&canvas, true).unwrap());
+        for _ in 0..89 {
+            assert!(!progress.observe(&canvas, false).unwrap());
+        }
+        assert!(progress.observe(&canvas, false).is_err());
     }
 
     #[test]

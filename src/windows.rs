@@ -111,6 +111,7 @@ struct App {
     now: Moment,
     live: Option<live::LiveWallpaper>,
     live_covered: bool,
+    live_force_layered: bool,
     live_attempts: u8,
     frame_timer: bool,
     applied: Option<Applied>,
@@ -261,6 +262,7 @@ impl App {
             now,
             live: None,
             live_covered: false,
+            live_force_layered: false,
             live_attempts: 0,
             frame_timer: false,
             applied: None,
@@ -492,14 +494,31 @@ impl App {
         if self.preview_visible() {
             self.update_preview();
         }
-        if let (Some(live), Some(applied)) = (&self.live, self.applied)
+        if let (Some(live), Some(applied)) = (&mut self.live, self.applied)
             && !self.live_covered
         {
-            live.draw(
+            match live.draw(
                 applied.settings,
                 self.now,
                 self.start_time.elapsed().as_secs_f64(),
-            );
+            ) {
+                Ok(true) => self.status(
+                    "Live frames accepted for the primary display. Hide to tray to keep them running.",
+                ),
+                Ok(false) => {}
+                Err(error) => {
+                    let try_layered = live.backend() == live::Backend::DirectComposition;
+                    self.live = None;
+                    self.live_force_layered = try_layered;
+                    self.live_attempts = if try_layered { 3 } else { 0 };
+                    let detail = error.to_string();
+                    self.status(&format!(
+                        "Live wallpaper stopped. {}. Still wallpaper available.",
+                        detail.trim_end_matches('.')
+                    ));
+                    self.wake_timer();
+                }
+            }
         }
     }
 
@@ -518,6 +537,7 @@ impl App {
                 item.settings,
                 self.now,
                 self.start_time.elapsed().as_secs_f64(),
+                self.live_force_layered,
             ) {
                 Ok(live) => self.live = Some(live),
                 Err(error) => {
@@ -530,8 +550,21 @@ impl App {
             }
         }
         self.live_attempts = 0;
-        self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
-        "Live wallpaper applied. Hide to tray to keep it running.".into()
+        self.live_covered = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.covered(self.window));
+        self.live_status().into()
+    }
+
+    fn live_status(&self) -> &'static str {
+        if self.live_covered {
+            "Live wallpaper paused while another window covers the primary display."
+        } else if self.live.as_ref().is_some_and(live::LiveWallpaper::running) {
+            "Live frames accepted for the primary display. Hide to tray to keep them running."
+        } else {
+            "Waiting for Windows to accept animated frames…"
+        }
     }
 
     fn read_preview(&mut self) {
@@ -605,7 +638,16 @@ impl App {
             let message = self.attach_live();
             self.status(&message);
         }
-        self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
+        let covered = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.covered(self.window));
+        if covered != self.live_covered {
+            self.live_covered = covered;
+            if self.live.is_some() {
+                self.status(self.live_status());
+            }
+        }
         if self.live.is_none()
             && self.live_attempts == 0
             && let Some(last) = self.applied.filter(|item| item.settings.refresh)
@@ -687,6 +729,8 @@ impl App {
                 self.applied = Some(job.request);
                 if job.explicit {
                     self.now = local_time();
+                    self.live = None;
+                    self.live_force_layered = false;
                     self.live_attempts = 3;
                     let message = self.attach_live();
                     if let Some(warning) = warning {
