@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 use windows_sys::core::BOOL;
-use winviron::art::{Animation, Canvas, HEIGHT, Moment, Settings, Viewport, WIDTH};
+use winviron::art::{Animation, Canvas, Moment, Settings, Viewport, WIDTH};
 
 use super::wallpaper::wide;
 
@@ -355,11 +355,14 @@ fn spans_primary(window: HWND) -> bool {
 }
 
 pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) {
+    // Pass the full height of a cropped top-down DIB so GDI does not need
+    // to interpret a source Y offset.
+    let rows = &canvas.pixels[(source.y * WIDTH) as usize..];
     let bitmap = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: WIDTH,
-            biHeight: -HEIGHT,
+            biHeight: -source.h,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -376,10 +379,10 @@ pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) {
             to.right - to.left,
             to.bottom - to.top,
             source.x,
-            source.y,
+            0,
             source.w,
             source.h,
-            canvas.pixels.as_ptr().cast(),
+            rows.as_ptr().cast(),
             &bitmap,
             DIB_RGB_COLORS,
             SRCCOPY,
@@ -424,15 +427,17 @@ mod tests {
     #[test]
     fn gdi_blit_uses_top_down_viewport_and_nearest_pixels() {
         let mut canvas = Canvas {
-            pixels: vec![0; (HEIGHT * WIDTH) as usize],
+            pixels: vec![0; (winviron::art::HEIGHT * WIDTH) as usize],
         };
         canvas.pixels[34 * WIDTH as usize + 17] = 0x123456;
         canvas.pixels[34 * WIDTH as usize + 18] = 0xabcdef;
+        canvas.pixels[35 * WIDTH as usize + 17] = 0x834522;
+        canvas.pixels[35 * WIDTH as usize + 18] = 0x228345;
         let bitmap = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: 4,
-                biHeight: -1,
+                biHeight: -2,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -454,24 +459,29 @@ mod tests {
                     left: 0,
                     top: 0,
                     right: 4,
-                    bottom: 1,
+                    bottom: 2,
                 },
                 Viewport {
                     x: 17,
                     y: 34,
                     w: 2,
-                    h: 1,
+                    h: 2,
                 },
             );
             GdiFlush();
-            let colors: Vec<_> = std::slice::from_raw_parts(bits.cast::<u32>(), 4)
+            let colors: Vec<_> = std::slice::from_raw_parts(bits.cast::<u32>(), 8)
                 .iter()
                 .map(|pixel| pixel & 0xffffff)
                 .collect();
             SelectObject(target, previous);
             DeleteObject(dib);
             DeleteDC(target);
-            assert_eq!(colors, [0x123456, 0x123456, 0xabcdef, 0xabcdef]);
+            assert_eq!(
+                colors,
+                [
+                    0x123456, 0x123456, 0xabcdef, 0xabcdef, 0x834522, 0x834522, 0x228345, 0x228345
+                ]
+            );
         }
     }
 }
