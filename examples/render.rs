@@ -11,7 +11,7 @@ use winviron::{
     image::write_png,
 };
 
-const USAGE: &str = "Usage: cargo run --release --example render -- SCENE LIGHT SEED OUTPUT [WIDTH HEIGHT] [--clock] [--no-weather]
+const USAGE: &str = "Usage: cargo run --release --example render -- SCENE LIGHT OUTPUT [WIDTH HEIGHT] [--clock] [--no-weather]
 SCENE: town, forest, meadow, snow
 LIGHT: day, dusk, night
 Default size: 1024 x 576. The clock uses a fixed sample date for reproducible exports.";
@@ -42,12 +42,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         .into_iter()
         .find(|item| light == item.key())
         .ok_or("Unknown lighting preset.")?;
-    let seed = number(args.next(), "Enter a numeric seed.")?;
     let path = args.next().ok_or("Choose an output path.")?;
     let mut settings = Settings {
         scene,
         light,
-        seed,
         ..Settings::default()
     };
     let mut dimensions = Vec::new();

@@ -1,4 +1,5 @@
 mod live;
+mod studio;
 mod wallpaper;
 
 use std::{
@@ -11,19 +12,23 @@ use std::{
     ptr::{null, null_mut},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread::{self, JoinHandle},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
+use studio::{ANIMATE, APPLY, CLOCK, EXPORT, HIDE, REFRESH, SCENE, Studio, WEATHER};
 use wallpaper::{local_time, screen_size, wide};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
         RECT, WPARAM,
     },
-    Graphics::Gdi::*,
+    Graphics::{
+        Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+        Gdi::*,
+    },
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{
-        Controls::{Dialogs::*, EM_SETLIMITTEXT},
+        Controls::{DRAWITEMSTRUCT, Dialogs::*},
         HiDpi::GetDpiForSystem,
         Input::KeyboardAndMouse::{EnableWindow, SetFocus},
         Shell::*,
@@ -34,28 +39,15 @@ use winviron::art::{Animation, Light, Moment, Scene, Settings, Viewport};
 
 const TITLE: &str = "Winviron";
 const CLASS: &str = "WinvironDesktopWindow";
-const PREVIEW: (i32, i32, i32, i32) = (24, 85, 640, 360);
-const CONTENT: (i32, i32) = (930, 552);
-const SCENE: usize = 100;
-const LIGHT: usize = 101;
-const SEED: usize = 102;
-const SHUFFLE: usize = 103;
-const CLOCK: usize = 104;
-const WEATHER: usize = 105;
-const REFRESH: usize = 106;
-const APPLY: usize = 107;
-const EXPORT: usize = 108;
-const HIDE: usize = 109;
-const TRAY_OPEN: usize = 110;
-const TRAY_QUIT: usize = 111;
-const ANIMATE: usize = 112;
+const CONTENT: (i32, i32) = studio::SIZE;
+const TRAY_OPEN: usize = 201;
+const TRAY_QUIT: usize = 202;
 
 const TIMER: usize = 1;
 const FRAME_TIMER: usize = 2;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SHOW_MESSAGE: u32 = WM_APP + 2;
 const COMPLETE_MESSAGE: u32 = WM_APP + 3;
-const CHECKED: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FrameKey {
@@ -90,21 +82,10 @@ struct Job {
 
 struct App {
     window: HWND,
-    scale: f64,
     instance: HINSTANCE,
     icon: HICON,
     taskbar_created: u32,
-    font: HFONT,
-    heading: HFONT,
-    scene: HWND,
-    light: HWND,
-    seed: HWND,
-    clock: HWND,
-    weather: HWND,
-    refresh: HWND,
-    animate: HWND,
-    apply: HWND,
-    status: HWND,
+    studio: Studio,
     settings: Settings,
     preview: Animation,
     start_time: Instant,
@@ -174,7 +155,7 @@ unsafe fn run_window() -> io::Result<()> {
             hInstance: instance,
             lpfnWndProc: Some(window_proc),
             lpszClassName: class_name.as_ptr(),
-            hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
+
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hIcon: icon,
             ..WNDCLASSW::default()
@@ -182,7 +163,7 @@ unsafe fn run_window() -> io::Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         let mut area = RECT {
             left: 0,
             top: 0,
@@ -210,12 +191,26 @@ unsafe fn run_window() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
 
+        let dark_title = 1_i32;
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            std::ptr::from_ref(&dark_title).cast(),
+            size_of::<i32>() as u32,
+        );
         let state = RefCell::new(App::new(window, instance, icon, scale));
         SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(&state) as isize);
         ShowWindow(window, SW_SHOW);
         state.borrow_mut().wake_timer();
-        let scene = state.borrow().scene;
-        SetFocus(scene);
+        let focus = {
+            let app = state.borrow();
+            let index = Scene::ALL
+                .iter()
+                .position(|&scene| scene == app.settings.scene)
+                .unwrap_or_default();
+            app.studio.handle(SCENE + index)
+        };
+        SetFocus(focus);
         let mut message = MSG::default();
         loop {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
@@ -243,19 +238,8 @@ impl App {
             window,
             instance,
             icon,
-            scale,
             taskbar_created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
-            font: null_mut(),
-            heading: null_mut(),
-            scene: null_mut(),
-            light: null_mut(),
-            seed: null_mut(),
-            clock: null_mut(),
-            weather: null_mut(),
-            refresh: null_mut(),
-            animate: null_mut(),
-            apply: null_mut(),
-            status: null_mut(),
+            studio: Studio::new(window, instance, scale),
             settings,
             preview: Animation::default(),
             start_time: Instant::now(),
@@ -270,208 +254,19 @@ impl App {
             tray: false,
             timer: false,
         };
-        app.build_form();
+        app.studio.update_controls(settings);
         app.update_preview();
         app
     }
 
-    fn px(&self, value: i32) -> i32 {
-        (f64::from(value) * self.scale).round() as i32
-    }
-
-    fn control(
-        &self,
-        class: &str,
-        label: &str,
-        id: usize,
-        style: u32,
-        area: (i32, i32, i32, i32),
-    ) -> HWND {
-        let (x, y, w, h) = area;
+    fn resize(&mut self) {
+        let mut rect = RECT::default();
         unsafe {
-            let control = CreateWindowExW(
-                if class == "EDIT" { WS_EX_CLIENTEDGE } else { 0 },
-                wide(class).as_ptr(),
-                wide(label).as_ptr(),
-                WS_CHILD | WS_VISIBLE | style,
-                self.px(x),
-                self.px(y),
-                self.px(w),
-                self.px(h),
-                self.window,
-                id as HMENU,
-                self.instance,
-                null(),
-            );
-            SendMessageW(control, WM_SETFONT, self.font as usize, 1);
-            control
+            GetClientRect(self.window, &mut rect);
+            self.studio.resize(rect);
+            InvalidateRect(self.window, null(), 0);
         }
-    }
-
-    fn build_form(&mut self) {
-        const TAB: u32 = WS_TABSTOP;
-        const DROP: u32 = WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32;
-        const CHECK: u32 = WS_TABSTOP | BS_AUTOCHECKBOX as u32;
-        let scale = self.scale;
-        let make_font = |height, weight| unsafe {
-            CreateFontW(
-                -(f64::from(height) * scale).round() as i32,
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                OUT_DEFAULT_PRECIS.into(),
-                CLIP_DEFAULT_PRECIS.into(),
-                CLEARTYPE_QUALITY.into(),
-                DEFAULT_PITCH.into(),
-                wide("Segoe UI").as_ptr(),
-            )
-        };
-        self.font = make_font(15, 400);
-        self.heading = make_font(32, 650);
-        let title = self.control("STATIC", TITLE, 0, 0, (24, 12, 450, 43));
-        unsafe {
-            SendMessageW(title, WM_SETFONT, self.heading as usize, 1);
-        }
-        self.control(
-            "STATIC",
-            "Procedural pixel-art wallpapers",
-            0,
-            0,
-            (25, 55, 600, 20),
-        );
-
-        self.control("STATIC", "&Scene", 0, 0, (688, 85, 213, 20));
-        self.scene = self.control("COMBOBOX", "", SCENE, DROP, (688, 106, 218, 180));
-        self.control("STATIC", "&Lighting", 0, 0, (688, 148, 213, 20));
-        self.light = self.control("COMBOBOX", "", LIGHT, DROP, (688, 169, 218, 180));
-        self.clock = self.control(
-            "BUTTON",
-            "Show &clock and date",
-            CLOCK,
-            CHECK,
-            (688, 218, 218, 24),
-        );
-        self.weather = self.control(
-            "BUTTON",
-            "Show &weather",
-            WEATHER,
-            CHECK,
-            (688, 247, 218, 24),
-        );
-        self.animate = self.control(
-            "BUTTON",
-            "Animate &wallpaper",
-            ANIMATE,
-            CHECK,
-            (688, 276, 218, 24),
-        );
-        self.refresh = self.control(
-            "BUTTON",
-            "Refresh &still wallpaper",
-            REFRESH,
-            CHECK,
-            (688, 302, 218, 24),
-        );
-        self.apply = self.control(
-            "BUTTON",
-            "&Apply wallpaper",
-            APPLY,
-            TAB,
-            (688, 343, 218, 35),
-        );
-        self.control("BUTTON", "Save &PNG…", EXPORT, TAB, (688, 385, 218, 33));
-        self.control("BUTTON", "&Hide to tray", HIDE, TAB, (688, 426, 218, 33));
-        self.control("STATIC", "&Seed", 0, 0, (24, 464, 45, 24));
-        self.seed = self.control(
-            "EDIT",
-            &self.settings.seed.to_string(),
-            SEED,
-            TAB | ES_NUMBER as u32 | ES_AUTOHSCROLL as u32,
-            (67, 460, 169, 27),
-        );
-        self.control("BUTTON", "Sh&uffle seed", SHUFFLE, TAB, (247, 460, 121, 28));
-        self.status = self.control(
-            "STATIC",
-            "Choose a scene, then apply it to your desktop.",
-            0,
-            0,
-            (24, 496, 882, 48),
-        );
-
-        unsafe {
-            for (index, scene) in Scene::ALL.into_iter().enumerate() {
-                SendMessageW(
-                    self.scene,
-                    CB_ADDSTRING,
-                    0,
-                    wide(scene.name()).as_ptr() as isize,
-                );
-                if scene == self.settings.scene {
-                    SendMessageW(self.scene, CB_SETCURSEL, index, 0);
-                }
-            }
-            for (index, light) in Light::ALL.into_iter().enumerate() {
-                SendMessageW(
-                    self.light,
-                    CB_ADDSTRING,
-                    0,
-                    wide(light.name()).as_ptr() as isize,
-                );
-                if light == self.settings.light {
-                    SendMessageW(self.light, CB_SETCURSEL, index, 0);
-                }
-            }
-            SendMessageW(self.seed, EM_SETLIMITTEXT, 20, 0);
-            for (control, checked) in [
-                (self.clock, self.settings.clock),
-                (self.weather, self.settings.weather),
-                (self.refresh, self.settings.refresh),
-                (self.animate, self.settings.animate),
-            ] {
-                SendMessageW(control, BM_SETCHECK, usize::from(checked), 0);
-            }
-        }
-    }
-
-    fn read_settings(&self) -> Result<Settings, &'static str> {
-        let selected = |control| unsafe { SendMessageW(control, CB_GETCURSEL, 0, 0) as usize };
-        let checked =
-            |control| unsafe { SendMessageW(control, BM_GETCHECK, 0, 0) as usize == CHECKED };
-        let mut text = [0_u16; 21];
-        let size = unsafe { GetWindowTextW(self.seed, text.as_mut_ptr(), text.len() as i32) };
-        let seed = String::from_utf16_lossy(&text[..size.max(0) as usize])
-            .parse()
-            .map_err(|_| "Enter a seed from 0 to 18446744073709551615.")?;
-        Ok(Settings {
-            scene: Scene::ALL
-                .get(selected(self.scene))
-                .copied()
-                .unwrap_or_default(),
-            light: Light::ALL
-                .get(selected(self.light))
-                .copied()
-                .unwrap_or_default(),
-            seed,
-            clock: checked(self.clock),
-            weather: checked(self.weather),
-            refresh: checked(self.refresh),
-            animate: checked(self.animate),
-        })
-    }
-
-    fn preview_area(&self) -> RECT {
-        let (x, y, w, h) = PREVIEW;
-        RECT {
-            left: self.px(x),
-            top: self.px(y),
-            right: self.px(x + w),
-            bottom: self.px(y + h),
-        }
+        self.studio.update_controls(self.settings);
     }
 
     fn preview_visible(&self) -> bool {
@@ -486,7 +281,7 @@ impl App {
             Viewport::FULL,
         );
         unsafe {
-            InvalidateRect(self.window, &self.preview_area(), 0);
+            InvalidateRect(self.window, &self.studio.preview(), 0);
         }
     }
 
@@ -567,26 +362,28 @@ impl App {
         }
     }
 
-    fn read_preview(&mut self) {
-        match self.read_settings() {
-            Ok(settings) => {
-                self.settings = settings;
-                self.now = local_time();
-                self.update_preview();
-                self.status(if self.applied.is_some() {
-                    "Preview changed. Apply wallpaper to update your desktop."
+    fn settings_changed(&mut self) {
+        self.now = local_time();
+        self.studio.update_controls(self.settings);
+        self.update_preview();
+        unsafe {
+            InvalidateRect(self.window, null(), 0);
+        }
+        if let Some(applied) = self.applied {
+            self.status(
+                if applied.settings == self.settings && self.live.is_some() {
+                    self.live_status()
+                } else if applied.settings != self.settings {
+                    "Preview has unapplied changes."
                 } else {
-                    "Apply wallpaper to use this scene on your desktop."
-                });
-            }
-            Err(error) => self.status(error),
+                    "Still wallpaper applied."
+                },
+            );
         }
     }
 
     fn status(&self, message: &str) {
-        unsafe {
-            SetWindowTextW(self.status, wide(message).as_ptr());
-        }
+        self.studio.status(self.window, message);
     }
 
     fn wake_timer(&mut self) {
@@ -701,7 +498,9 @@ impl App {
                 });
                 self.wake_timer();
                 unsafe {
-                    EnableWindow(self.apply, 0);
+                    let button = self.studio.handle(APPLY);
+                    EnableWindow(button, 0);
+                    InvalidateRect(button, null(), 0);
                 }
                 if explicit {
                     self.status("Applying wallpaper…");
@@ -722,7 +521,9 @@ impl App {
         let job = self.job.take().expect("wallpaper job was just checked");
         let _ = job.thread.join();
         unsafe {
-            EnableWindow(self.apply, 1);
+            let button = self.studio.handle(APPLY);
+            EnableWindow(button, 1);
+            InvalidateRect(button, null(), 0);
         }
         match result {
             Ok(Ok(warning)) => {
@@ -754,32 +555,22 @@ impl App {
     }
 
     fn apply(&mut self) {
-        match self.read_settings() {
-            Ok(settings) => {
-                let now = local_time();
-                self.start(
-                    Applied {
-                        settings,
-                        frame: FrameKey::new(settings, now),
-                        size: screen_size(),
-                    },
-                    now,
-                    true,
-                );
-            }
-            Err(error) => self.status(error),
-        }
+        let settings = self.settings;
+        let now = local_time();
+        self.start(
+            Applied {
+                settings,
+                frame: FrameKey::new(settings, now),
+                size: screen_size(),
+            },
+            now,
+            true,
+        );
     }
 
     fn export(&self) {
-        let settings = match self.read_settings() {
-            Ok(settings) => settings,
-            Err(error) => {
-                self.status(error);
-                return;
-            }
-        };
-        let filename = format!("winviron-{}-{}.png", settings.scene.key(), settings.seed);
+        let settings = self.settings;
+        let filename = format!("winviron-{}.png", settings.scene.key());
         let name = wide(filename);
         let mut buffer = vec![0_u16; 32768];
         buffer[..name.len()].copy_from_slice(&name);
@@ -890,11 +681,11 @@ impl App {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            live::blit(
+            self.studio.paint(
                 dc,
+                paint.rcPaint,
+                self.settings,
                 self.preview.current_frame(),
-                self.preview_area(),
-                Viewport::FULL,
             );
             EndPaint(self.window, &paint);
         }
@@ -902,31 +693,28 @@ impl App {
 
     fn command(&mut self, code: WPARAM) {
         let id = code & 0xffff;
-        let notification = (code >> 16) as u32;
-        match (id, notification) {
-            (SCENE | LIGHT, CBN_SELCHANGE)
-            | (SEED, EN_CHANGE)
-            | (CLOCK | WEATHER | REFRESH | ANIMATE, BN_CLICKED) => {
-                self.read_preview();
-                self.wake_timer();
-            }
-            (SHUFFLE, BN_CLICKED) => {
-                let new = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos() as u64
-                    % 1_000_000_000;
-                unsafe {
-                    SetWindowTextW(self.seed, wide(new.to_string()).as_ptr());
-                }
-                self.read_preview();
-                self.wake_timer();
-            }
-            (APPLY, BN_CLICKED) => self.apply(),
-            (EXPORT, BN_CLICKED) => self.export(),
-            (HIDE, BN_CLICKED) => self.hide(),
-            _ => {}
+        if (code >> 16) as u32 != BN_CLICKED {
+            return;
         }
+        match id {
+            APPLY => return self.apply(),
+            EXPORT => return self.export(),
+            HIDE => return self.hide(),
+            CLOCK => self.settings.clock = !self.settings.clock,
+            WEATHER => self.settings.weather = !self.settings.weather,
+            REFRESH => self.settings.refresh = !self.settings.refresh,
+            ANIMATE => self.settings.animate = !self.settings.animate,
+            _ => {
+                if let Some(scene) = studio::scene_for(id) {
+                    self.settings.scene = scene;
+                } else if let Some(light) = studio::light_for(id) {
+                    self.settings.light = light;
+                } else {
+                    return;
+                }
+            }
+        }
+        self.settings_changed();
     }
 
     fn close(&mut self) {
@@ -942,8 +730,6 @@ impl App {
             KillTimer(self.window, FRAME_TIMER);
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
             DestroyWindow(self.window);
-            DeleteObject(self.font);
-            DeleteObject(self.heading);
             PostQuitMessage(0);
         }
     }
@@ -965,12 +751,25 @@ unsafe extern "system" fn window_proc(
             match message {
                 WM_COMMAND => app.command(wparam),
                 WM_PAINT => app.paint(),
+                WM_ERASEBKGND => return 1,
+                WM_DRAWITEM => {
+                    if let Some(draw) = (lparam as *const DRAWITEMSTRUCT).as_ref() {
+                        app.studio.draw_control(draw, app.settings);
+                        return 1;
+                    }
+                }
+                WM_GETMINMAXINFO => {
+                    if let Some(bounds) = (lparam as *mut MINMAXINFO).as_mut() {
+                        bounds.ptMinTrackSize = POINT { x: 680, y: 453 };
+                    }
+                }
                 WM_TIMER if wparam == TIMER => app.tick(),
                 WM_TIMER if wparam == FRAME_TIMER => app.frame(),
                 WM_DISPLAYCHANGE | WM_TIMECHANGE => app.tick(),
                 WM_SIZE => {
                     app.wake_timer();
                     if wparam != SIZE_MINIMIZED as usize {
+                        app.resize();
                         app.tick();
                     }
                 }

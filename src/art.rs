@@ -31,6 +31,15 @@ impl Scene {
         }
     }
 
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Town => "Take the footbridge to the canal market.",
+            Self::Forest => "Follow the boardwalk through a quiet woodland.",
+            Self::Meadow => "Watch the farm settle into its daily routine.",
+            Self::Snow => "Lodge lights overlook a frozen skating pond.",
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Self::Town => "town",
@@ -85,7 +94,6 @@ impl Light {
 pub struct Settings {
     pub scene: Scene,
     pub light: Light,
-    pub seed: u64,
     pub clock: bool,
     pub weather: bool,
     pub refresh: bool,
@@ -97,7 +105,6 @@ impl Default for Settings {
         Self {
             scene: Scene::Town,
             light: Light::Local,
-            seed: 408,
             clock: false,
             weather: true,
             refresh: true,
@@ -170,10 +177,6 @@ impl Canvas {
         }
     }
 
-    fn dot(&mut self, x: i32, y: i32, color: Color) {
-        self.rect(x, y, 1, 1, color);
-    }
-
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
         self.pixel_rect(x * SCALE, y * SCALE, w * SCALE, h * SCALE, color);
     }
@@ -237,14 +240,25 @@ impl Canvas {
         }
     }
 
-    fn line(&mut self, mut x: i32, mut y: i32, to_x: i32, to_y: i32, color: Color) {
+    fn line(&mut self, x: i32, y: i32, to_x: i32, to_y: i32, color: Color) {
+        self.stroke(
+            x * SCALE,
+            y * SCALE,
+            to_x * SCALE,
+            to_y * SCALE,
+            SCALE,
+            color,
+        );
+    }
+
+    fn stroke(&mut self, mut x: i32, mut y: i32, to_x: i32, to_y: i32, width: i32, color: Color) {
         let dx = (to_x - x).abs();
         let dy = -(to_y - y).abs();
         let step_x = if x < to_x { 1 } else { -1 };
         let step_y = if y < to_y { 1 } else { -1 };
         let mut error = dx + dy;
         loop {
-            self.dot(x, y, color);
+            self.pixel_rect(x - width / 2, y - width / 2, width, width, color);
             if (x, y) == (to_x, to_y) {
                 break;
             }
@@ -261,13 +275,11 @@ impl Canvas {
     }
 }
 
-/// Holds the seed-dependent backdrop and reuses the frame buffer between draws.
+/// Reuses the two image buffers and redraws the preset only when its lighting changes.
 pub struct Animation {
-    key: Option<(Scene, u64, Light)>,
+    key: Option<(Scene, Light)>,
     background: Canvas,
     frame: Canvas,
-    motion: Option<motion::Motion>,
-    sky: Vec<bool>,
 }
 
 impl Default for Animation {
@@ -276,8 +288,6 @@ impl Default for Animation {
             key: None,
             background: Canvas::new(),
             frame: Canvas::new(),
-            motion: None,
-            sky: vec![false; (WIDTH * HEIGHT) as usize],
         }
     }
 }
@@ -295,27 +305,20 @@ impl Animation {
         viewport: Viewport,
     ) -> &Canvas {
         let light = settings.light.at(moment.hour);
-        let key = (settings.scene, settings.seed, light);
+        let key = (settings.scene, light);
+        let palette = scenes::palette(settings.scene, light);
         if self.key != Some(key) {
-            let props = scenes::paint(
-                &mut self.background,
-                &mut self.sky,
-                settings.scene,
-                settings.seed,
-                light,
-            );
-            self.motion = Some(motion::Motion::new(
-                settings.scene,
-                settings.seed,
-                light,
-                props,
-            ));
+            scenes::paint(&mut self.background, settings.scene, palette);
             self.key = Some(key);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
-        if let Some(motion) = &self.motion {
-            motion.draw(&mut self.frame, &self.sky, seconds, settings.weather);
-        }
+        motion::paint(
+            &mut self.frame,
+            settings.scene,
+            palette,
+            seconds,
+            settings.weather,
+        );
         if settings.clock {
             clock(&mut self.frame, moment, viewport);
         }
@@ -329,23 +332,12 @@ pub fn render(settings: Settings, moment: Moment, phase: u32, viewport: Viewport
     animation.frame
 }
 
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d049bb133111eb);
-        mixed ^ (mixed >> 31)
-    }
-
-    fn range(&mut self, min: i32, max: i32) -> i32 {
-        min + (self.next() % (max - min) as u64) as i32
-    }
-
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
-        values[(self.next() % values.len() as u64) as usize]
-    }
+/// A coordinate pattern used for fine surface texture and activity timing.
+fn grain(x: i32, y: i32) -> u32 {
+    let mut n = (x as u32).wrapping_mul(0x1f123bb5) ^ (y as u32).wrapping_mul(0x9e3779b9);
+    n ^= n >> 16;
+    n = n.wrapping_mul(0x85ebca6b);
+    n ^ (n >> 13)
 }
 
 fn mix(a: Color, b: Color, amount: u32) -> Color {
@@ -443,17 +435,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seeded_scenes_are_repeatable_and_distinct() {
+    fn presets_are_repeatable_and_distinct() {
         let settings = Settings::default();
         let draw = |settings| render(settings, Moment::SAMPLE, 4, Viewport::FULL).pixels;
         assert_eq!(draw(settings), draw(settings));
-        assert_ne!(
-            draw(settings),
-            draw(Settings {
-                seed: 409,
-                ..settings
-            })
-        );
         for a in Scene::ALL {
             for b in Scene::ALL {
                 assert_eq!(

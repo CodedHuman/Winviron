@@ -1,4 +1,4 @@
-use super::{Canvas, Color, Random, mix, scenes::Palette};
+use super::{Canvas, Color, mix, scenes::Palette};
 
 #[derive(Clone, Copy)]
 pub(super) struct Person {
@@ -10,23 +10,36 @@ pub(super) struct Person {
 }
 
 impl Person {
-    pub fn cast(rng: &mut Random) -> [Self; 3] {
-        let first = rng.range(0, 3);
-        std::array::from_fn(|index| {
-            let (coat, accent) = [
-                (0xcf7166, 0xf1c173),
-                (0x699795, 0xe7aa86),
-                (0x8c76aa, 0xd4d1a6),
-            ][(index + first as usize) % 3];
-            Self {
-                skin: rng.pick(&[0xf0b997, 0xd99972, 0xb97c60, 0x9c6049]),
-                hair: rng.pick(&[0x563845, 0x78534a, 0xb57955, 0x3a2c38]),
-                coat,
-                accent,
-                style: (first + index as i32) % 3,
-            }
-        })
-    }
+    pub const CAST: [Self; 4] = [
+        Self {
+            skin: 0xeeb294,
+            hair: 0x6b463b,
+            coat: 0xc87868,
+            accent: 0xf2ce87,
+            style: 0,
+        },
+        Self {
+            skin: 0xb77755,
+            hair: 0x402d37,
+            coat: 0x6caba1,
+            accent: 0xffbca5,
+            style: 1,
+        },
+        Self {
+            skin: 0xd69672,
+            hair: 0x634554,
+            coat: 0xa695cd,
+            accent: 0xe4d7a2,
+            style: 2,
+        },
+        Self {
+            skin: 0x995d48,
+            hair: 0x392b36,
+            coat: 0xb0b564,
+            accent: 0xeaa9ad,
+            style: 1,
+        },
+    ];
 
     pub fn paint(
         &self,
@@ -39,14 +52,14 @@ impl Person {
     ) {
         let (x, y) = position;
         let outline = mix(p.shadow, 0x2c2638, 151);
-        let cloth = mix(self.coat, p.sky, 50);
+        let cloth = p.tone(self.coat);
         let shade = mix(cloth, outline, 88);
         let seam = mix(cloth, p.light, 65);
-        let skin = mix(self.skin, p.horizon, 31);
+        let skin = p.tone(self.skin);
         let blush = mix(skin, 0xdc7b74, 88);
         let accent = mix(self.accent, p.light, 47);
         let step = (gait.sin() * if skating { 7.0 } else { 4.8 }).round() as i32;
-        let bob = (gait.cos().abs() * 2.0).round() as i32;
+        let bob = (gait.sin().abs() * 2.0).round() as i32;
         let cx = x + if skating { direction * 3 } else { 0 };
         let top = y - 32 + bob + i32::from(self.style == 2) * 2;
 

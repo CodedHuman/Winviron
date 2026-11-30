@@ -85,11 +85,6 @@ pub fn load_settings(folder: &Path) -> Settings {
                         settings.light = light;
                     }
                 }
-                "seed" => {
-                    if let Ok(seed) = value.parse() {
-                        settings.seed = seed;
-                    }
-                }
                 "clock" => settings.clock = value == "true",
                 "weather" => settings.weather = value == "true",
                 "refresh" => settings.refresh = value == "true",
@@ -106,10 +101,9 @@ pub fn store_settings(folder: &Path, settings: Settings) -> io::Result<()> {
     fs::write(
         &temp,
         format!(
-            "scene={}\nlight={}\nseed={}\nclock={}\nweather={}\nrefresh={}\nanimate={}\n",
+            "scene={}\nlight={}\nclock={}\nweather={}\nrefresh={}\nanimate={}\n",
             settings.scene.key(),
             settings.light.key(),
-            settings.seed,
             settings.clock,
             settings.weather,
             settings.refresh,
