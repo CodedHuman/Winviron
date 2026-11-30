@@ -6,9 +6,14 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM},
     Graphics::Gdi::*,
-    UI::WindowsAndMessaging::*,
+    UI::{
+        HiDpi::{
+            DPI_AWARENESS_CONTEXT, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+        },
+        WindowsAndMessaging::*,
+    },
 };
 use windows_sys::core::BOOL;
 use winviron::art::{Animation, Canvas, Moment, Settings, Viewport, WIDTH};
@@ -20,8 +25,9 @@ const RAISE_DESKTOP: u32 = 0x052c;
 
 struct Host {
     parent: HWND,
-    icons: HWND,
-    worker: HWND,
+    after: HWND,
+    backdrop: HWND,
+    layered: bool,
 }
 
 pub struct LiveWallpaper {
@@ -29,6 +35,29 @@ pub struct LiveWallpaper {
     host: Host,
     surface: Box<RefCell<Surface>>,
     bounds: RECT,
+}
+
+struct DpiContext(DPI_AWARENESS_CONTEXT);
+
+impl DpiContext {
+    fn match_parent(parent: HWND) -> Self {
+        unsafe {
+            let context = GetWindowDpiAwarenessContext(parent);
+            Self(if context.is_null() {
+                null_mut()
+            } else {
+                SetThreadDpiAwarenessContext(context)
+            })
+        }
+    }
+}
+
+impl Drop for DpiContext {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
 }
 
 struct Surface {
@@ -43,8 +72,26 @@ impl LiveWallpaper {
         now: Moment,
         time: f64,
     ) -> io::Result<Self> {
-        let host = find_host()
-            .ok_or_else(|| io::Error::other("Windows did not expose a compatible desktop layer"))?;
+        let hosts = find_hosts()?;
+        let mut error = io::Error::other("Explorer has not created a wallpaper layer");
+        for host in hosts.into_iter().flatten() {
+            match Self::attach_to(host, instance, settings, now, time) {
+                Ok(live) => return Ok(live),
+                Err(reason) => error = reason,
+            }
+        }
+        Err(error)
+    }
+
+    fn attach_to(
+        host: Host,
+        instance: HINSTANCE,
+        settings: Settings,
+        now: Moment,
+        time: f64,
+    ) -> io::Result<Self> {
+        // Keep the attachment in Explorer's DPI mode without changing the preview.
+        let _desktop_dpi = DpiContext::match_parent(host.parent);
         let bounds = primary_bounds();
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
@@ -60,24 +107,24 @@ impl LiveWallpaper {
                 lpszClassName: class_name.as_ptr(),
                 ..WNDCLASSW::default()
             });
-            let layered = !host.icons.is_null();
+            let layered = host.layered;
             let styles = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
             let window = CreateWindowExW(
                 styles | if layered { WS_EX_LAYERED } else { 0 },
                 class_name.as_ptr(),
                 null(),
-                WS_CHILD | WS_DISABLED,
+                WS_POPUP | WS_DISABLED,
                 0,
                 0,
                 width,
                 height,
-                host.parent,
+                null_mut(),
                 null_mut(),
                 instance,
                 null(),
             );
             if window.is_null() {
-                return Err(io::Error::last_os_error());
+                return Err(window_error("Create window"));
             }
             let live = Self {
                 window,
@@ -91,17 +138,26 @@ impl LiveWallpaper {
                 std::ptr::from_ref(live.surface.as_ref()) as isize,
             );
             if layered && SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) == 0 {
-                return Err(io::Error::last_os_error());
+                return Err(window_error("Set transparency"));
+            }
+            SetWindowLongPtrW(window, GWL_STYLE, (WS_CHILD | WS_DISABLED) as isize);
+            SetLastError(0);
+            SetParent(window, live.host.parent);
+            let attachment_error = io::Error::last_os_error();
+            if GetParent(window) != live.host.parent {
+                return Err(io::Error::other(format!(
+                    "Attach to Explorer: {attachment_error}"
+                )));
             }
             let mut origin = POINT {
                 x: bounds.left,
                 y: bounds.top,
             };
             MapWindowPoints(null_mut(), live.host.parent, &mut origin, 1);
-            let after = if layered {
-                live.host.icons
-            } else {
+            let after = if live.host.after.is_null() {
                 HWND_BOTTOM
+            } else {
+                live.host.after
             };
             if SetWindowPos(
                 window,
@@ -110,19 +166,23 @@ impl LiveWallpaper {
                 origin.y,
                 width,
                 height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             ) == 0
             {
-                return Err(io::Error::last_os_error());
+                return Err(window_error("Position behind icons"));
             }
             InvalidateRect(window, null(), 0);
-            if !live.usable() {
-                return Err(io::Error::other(
-                    "The desktop layer could not be kept behind the icons",
-                ));
+            if !live.in_order() {
+                return Err(io::Error::other("Explorer reordered the wallpaper window"));
             }
             Ok(live)
         }
+    }
+
+    fn in_order(&self) -> bool {
+        self.host.after.is_null()
+            || (above(self.host.after, self.window)
+                && (self.host.backdrop.is_null() || above(self.window, self.host.backdrop)))
     }
 
     pub fn usable(&self) -> bool {
@@ -130,10 +190,7 @@ impl LiveWallpaper {
         unsafe {
             IsWindow(self.window) != 0
                 && GetParent(self.window) == self.host.parent
-                && IsWindowVisible(self.window) != 0
-                && (self.host.icons.is_null()
-                    || (above(self.host.icons, self.window)
-                        && above(self.window, self.host.worker)))
+                && self.in_order()
                 && (bounds.left, bounds.top, bounds.right, bounds.bottom)
                     == (
                         self.bounds.left,
@@ -228,24 +285,26 @@ fn primary_work_area() -> RECT {
     primary_info().rcWork
 }
 
-fn find_host() -> Option<Host> {
+fn window_error(action: &str) -> io::Error {
+    let error = io::Error::last_os_error();
+    io::Error::other(format!("{action}: {error}"))
+}
+
+fn find_hosts() -> io::Result<[Option<Host>; 2]> {
     unsafe {
         let progman = FindWindowW(wide("Progman").as_ptr(), null());
-        let mut explorer = 0;
-        let mut progman_process = 0;
-        GetWindowThreadProcessId(GetShellWindow(), &mut explorer);
-        GetWindowThreadProcessId(progman, &mut progman_process);
-        if explorer == 0 || explorer != progman_process {
-            return None;
+        if progman.is_null() {
+            return Err(io::Error::other("Explorer's desktop window is missing"));
         }
-        let raised =
-            GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP != 0;
-        if let Some(host) = identify_host(progman, raised) {
-            return Some(host);
+        let mut explorer = 0;
+        GetWindowThreadProcessId(progman, &mut explorer);
+        let hosts = identify_hosts(progman, explorer, false);
+        if hosts.iter().any(Option::is_some) {
+            return Ok(hosts);
         }
 
-        // Explorer has no public live-background API. Request its wallpaper
-        // layer with a bounded call, then validate the window hierarchy again.
+        // Explorer creates this layer on demand. Probe again on the next timer
+        // tick if the shell has not finished constructing its window tree.
         let request = |wparam, lparam| {
             SendMessageTimeoutW(
                 progman,
@@ -253,76 +312,123 @@ fn find_host() -> Option<Host> {
                 wparam,
                 lparam,
                 SMTO_ABORTIFHUNG,
-                200,
+                300,
                 null_mut(),
             );
         };
-        if raised {
-            request(0x0d, 0);
-            request(0x0d, 1);
-        } else {
+        request(0x0d, 1);
+        let hosts = identify_hosts(progman, explorer, true);
+        if hosts.iter().any(Option::is_some) {
+            return Ok(hosts);
+        }
+        if GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP == 0 {
             request(0, 0);
         }
-        identify_host(progman, raised)
+        Ok(identify_hosts(progman, explorer, true))
     }
 }
 
-unsafe fn identify_host(progman: HWND, raised: bool) -> Option<Host> {
+fn identify_hosts(progman: HWND, explorer: u32, allow_raised_root: bool) -> [Option<Host>; 2] {
     unsafe {
-        if raised {
-            let icons = FindWindowExW(
-                progman,
-                null_mut(),
-                wide("SHELLDLL_DefView").as_ptr(),
-                null(),
-            );
-            if icons.is_null() || GetWindowLongPtrW(icons, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0
+        let icons = FindWindowExW(
+            progman,
+            null_mut(),
+            wide("SHELLDLL_DefView").as_ptr(),
+            null(),
+        );
+        if !icons.is_null() {
+            let worker = FindWindowExW(progman, null_mut(), wide("WorkerW").as_ptr(), null());
+            let layered_icons = GetWindowLongPtrW(icons, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
+            let raised =
+                GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP != 0;
+            if allow_raised_root
+                && raised
+                && layered_icons
+                && worker.is_null()
+                && covers_primary(progman)
             {
-                return None;
+                return [
+                    Some(Host {
+                        parent: progman,
+                        after: icons,
+                        backdrop: null_mut(),
+                        layered: true,
+                    }),
+                    None,
+                ];
             }
-            let worker = FindWindowExW(progman, icons, wide("WorkerW").as_ptr(), null());
-            return (!worker.is_null() && spans_primary(progman)).then_some(Host {
-                parent: progman,
-                icons,
-                worker,
-            });
+            if !worker.is_null() && above(icons, worker) && covers_primary(worker) {
+                let nested = Host {
+                    parent: worker,
+                    after: null_mut(),
+                    backdrop: null_mut(),
+                    layered: false,
+                };
+                if layered_icons {
+                    return [
+                        Some(Host {
+                            parent: progman,
+                            after: icons,
+                            backdrop: worker,
+                            layered: true,
+                        }),
+                        Some(nested),
+                    ];
+                }
+                return [Some(nested), None];
+            }
         }
-        let mut worker: HWND = null_mut();
+        let mut search = ClassicSearch {
+            explorer,
+            worker: null_mut(),
+        };
         EnumWindows(
             Some(classic_worker),
-            std::ptr::from_mut(&mut worker) as LPARAM,
+            std::ptr::from_mut(&mut search) as LPARAM,
         );
-        (!worker.is_null()).then_some(Host {
-            parent: worker,
-            icons: null_mut(),
-            worker,
-        })
+        let host = (!search.worker.is_null()).then_some(Host {
+            parent: search.worker,
+            after: null_mut(),
+            backdrop: null_mut(),
+            layered: false,
+        });
+        [host, None]
     }
 }
 
-unsafe extern "system" fn classic_worker(window: HWND, result: LPARAM) -> BOOL {
+struct ClassicSearch {
+    explorer: u32,
+    worker: HWND,
+}
+
+unsafe extern "system" fn classic_worker(window: HWND, state: LPARAM) -> BOOL {
     unsafe {
+        let search = &mut *(state as *mut ClassicSearch);
         let icon_class = wide("SHELLDLL_DefView");
-        let icons = FindWindowExW(window, null_mut(), icon_class.as_ptr(), null());
-        if icons.is_null() {
-            return 1;
-        }
-        let worker = FindWindowExW(null_mut(), window, wide("WorkerW").as_ptr(), null());
-        if worker.is_null()
-            || !spans_primary(worker)
-            || !FindWindowExW(worker, null_mut(), icon_class.as_ptr(), null()).is_null()
+        let mut owner = 0;
+        GetWindowThreadProcessId(window, &mut owner);
+        if owner != search.explorer
+            || FindWindowExW(window, null_mut(), icon_class.as_ptr(), null()).is_null()
         {
             return 1;
         }
-        let mut explorer = 0;
-        let mut worker_process = 0;
-        GetWindowThreadProcessId(GetShellWindow(), &mut explorer);
-        GetWindowThreadProcessId(worker, &mut worker_process);
-        if explorer == 0 || worker_process != explorer {
-            return 1;
+        let kind = wide("WorkerW");
+        let mut previous = window;
+        loop {
+            let worker = FindWindowExW(null_mut(), previous, kind.as_ptr(), null());
+            if worker.is_null() {
+                return 1;
+            }
+            previous = worker;
+            GetWindowThreadProcessId(worker, &mut owner);
+            if owner == search.explorer
+                && covers_primary(worker)
+                && FindWindowExW(worker, null_mut(), icon_class.as_ptr(), null()).is_null()
+            {
+                search.worker = worker;
+                return 0;
+            }
         }
-        *(result as *mut HWND) = worker;
-        0
     }
 }
 
@@ -339,7 +445,7 @@ fn above(mut window: HWND, lower: HWND) -> bool {
     false
 }
 
-fn spans_primary(window: HWND) -> bool {
+fn covers_primary(window: HWND) -> bool {
     let bounds = primary_bounds();
     let mut area = RECT::default();
     unsafe {
@@ -348,10 +454,10 @@ fn spans_primary(window: HWND) -> bool {
         }
         MapWindowPoints(window, null_mut(), std::ptr::from_mut(&mut area).cast(), 2);
     }
-    area.left <= bounds.left
-        && area.top <= bounds.top
-        && area.right >= bounds.right
-        && area.bottom >= bounds.bottom
+    // Explorer and the app may round the virtual desktop differently at mixed DPI.
+    let center_x = bounds.left + (bounds.right - bounds.left) / 2;
+    let center_y = bounds.top + (bounds.bottom - bounds.top) / 2;
+    area.left <= center_x && area.right > center_x && area.top <= center_y && area.bottom > center_y
 }
 
 pub fn blit(dc: HDC, canvas: &Canvas, to: RECT, source: Viewport) {
@@ -423,6 +529,68 @@ unsafe extern "system" fn surface_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_surface_can_be_mounted_between_icons_and_backdrop() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        // Use a hidden window tree so the test never modifies the desktop.
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let create = |parent: HWND, style, ex| {
+                CreateWindowExW(
+                    ex,
+                    wide("STATIC").as_ptr(),
+                    null(),
+                    style,
+                    0,
+                    0,
+                    1024,
+                    768,
+                    parent,
+                    null_mut(),
+                    instance,
+                    null(),
+                )
+            };
+            let parent = create(null_mut(), WS_POPUP, 0);
+            let backdrop = create(parent, WS_CHILD, 0);
+            let icons = create(parent, WS_CHILD, WS_EX_LAYERED);
+            assert!(!parent.is_null() && !backdrop.is_null() && !icons.is_null());
+            assert_ne!(
+                SetWindowPos(
+                    icons,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE
+                ),
+                0
+            );
+            assert!(above(icons, backdrop));
+            let host = Host {
+                parent,
+                after: icons,
+                backdrop,
+                layered: true,
+            };
+            let result =
+                LiveWallpaper::attach_to(host, instance, Settings::default(), Moment::SAMPLE, 0.0);
+            if let Ok(live) = &result {
+                assert_eq!(GetParent(live.window), parent);
+                assert_ne!(
+                    GetWindowLongPtrW(live.window, GWL_EXSTYLE) as u32 & WS_EX_LAYERED,
+                    0
+                );
+                assert!(live.in_order());
+            }
+            let mounted = result.map(drop);
+            DestroyWindow(parent);
+            mounted.unwrap();
+        }
+    }
 
     #[test]
     fn gdi_blit_uses_top_down_viewport_and_nearest_pixels() {

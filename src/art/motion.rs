@@ -1,7 +1,8 @@
 use std::f64::consts::TAU;
 
 use super::{
-    Canvas, Color, HEIGHT, Light, Random, SCALE, Scene, WIDTH, mix,
+    Canvas, HEIGHT, Light, Random, SCALE, Scene, WIDTH, mix,
+    people::Person,
     scenes::{Palette, Props, palette},
 };
 
@@ -27,6 +28,7 @@ pub(super) struct Motion {
     clouds: [Cloud; 5],
     particles: Vec<Particle>,
     offset: f64,
+    people: [Person; 3],
 }
 
 impl Motion {
@@ -38,7 +40,7 @@ impl Motion {
             width: rng.range(14, 32) * SCALE,
             speed: f64::from(rng.range(8, 28)) / 16.0,
         });
-        let count = if scene == Scene::Snow { 156 } else { 55 };
+        let count = if scene == Scene::Snow { 230 } else { 80 };
         let particles = (0..count)
             .map(|_| Particle {
                 x: f64::from(rng.range(0, WIDTH)),
@@ -55,6 +57,7 @@ impl Motion {
             clouds,
             particles,
             offset: f64::from(rng.range(0, 180)),
+            people: Person::cast(&mut rng),
         }
     }
 
@@ -80,19 +83,29 @@ impl Motion {
             }
         }
         match self.scene {
-            Scene::Town => self.town(c, time),
+            Scene::Town => {
+                self.walkers(c, time, false);
+                self.water(c, time, true);
+            }
             Scene::Forest => {
-                self.pool(c, time);
-                butterflies(
-                    c,
-                    time + self.offset,
-                    &[(143, 99), (83, 121)],
-                    self.p,
-                    self.light,
-                );
+                self.water(c, time, false);
+                if let Some((x, y, span, _)) = self.props.water {
+                    butterflies(
+                        c,
+                        time + self.offset,
+                        &[(x - span - 3, y - 22), (x + span + 11, y - 16)],
+                        self.p,
+                        self.light,
+                    );
+                }
             }
             Scene::Meadow => self.meadow(c, time, weather),
-            Scene::Snow => self.lantern(c, time, 145, 112),
+            Scene::Snow => self.walkers(c, time, true),
+        }
+        if self.light != Light::Day {
+            for &(x, y) in &self.props.lamps {
+                self.lantern(c, time, x, y);
+            }
         }
         for (index, &(x, y)) in self.props.chimneys.iter().enumerate() {
             if self.scene == Scene::Town && index % 2 == 0 {
@@ -142,80 +155,118 @@ impl Motion {
         }
     }
 
-    fn town(&self, c: &mut Canvas, time: f64) {
-        for (index, (left, width, y, coat)) in [
-            (22, 77, 116, 0xbd6f65),
-            (83, 99, 115, 0x707da4),
-            (154, 74, 114, 0x89a078),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let cycle = (time * (1.35 + index as f64 * 0.18) + self.offset + index as f64 * 6.1)
-                / f64::from(width)
-                * TAU;
-            let x = f64::from(left) + f64::from(width) * (cycle.sin() + 1.0) * 0.5;
-            let direction = if cycle.cos() >= 0.0 { 1 } else { -1 };
-            pedestrian(
+    fn walkers(&self, c: &mut Canvas, time: f64, skating: bool) {
+        for (index, &(left, right, y)) in self.props.walks.iter().enumerate().rev() {
+            let span = f64::from(right - left);
+            let speed = if skating {
+                12.0
+            } else {
+                5.3 + index as f64 * 0.7
+            };
+            let phase = (time * speed + self.offset + index as f64 * 19.0).rem_euclid(span * 2.0);
+            let direction = if phase < span { 1 } else { -1 };
+            let x = f64::from(left) + phase.min(span * 2.0 - phase);
+            let gait = if skating {
+                time * 6.9
+            } else {
+                time * 10.2 + index as f64
+            };
+            let y = y * SCALE
+                + if skating {
+                    (time.sin() * 4.0) as i32
+                } else {
+                    0
+                };
+            self.people[index % self.people.len()].paint(
                 c,
-                (x * SCALE as f64).round() as i32,
-                y * SCALE,
+                ((x * f64::from(SCALE)).round() as i32, y),
                 direction,
-                time + index as f64,
-                coat,
+                gait,
                 self.p,
+                skating,
             );
-        }
-        if self.light != Light::Day {
-            for x in [33, 78, 153, 200, 232] {
-                self.lantern(c, time, x, 112);
-            }
-            for x in (84..154).step_by(7) {
-                let y = 97 + ((x - 80) * (154 - x) / 185);
-                let pulse = ((time * 1.8 + f64::from(x)).sin() + 1.0) as u32 * 25;
-                c.shade_pixel(x * SCALE + 2, y * SCALE, 0xffdda5, 126 + pulse);
-            }
         }
     }
 
     fn lantern(&self, c: &mut Canvas, time: f64, x: i32, y: i32) {
-        if self.light == Light::Day {
-            return;
-        }
         let glow = ((time * 3.3 + f64::from(x)).sin() + 1.0) * 34.0;
-        let y = y - if self.scene == Scene::Snow { 9 } else { 8 };
-        for dy in 0..4 {
-            for dx in -2..3 {
+        for dy in -2..3 {
+            for dx in -3..4 {
                 c.shade_pixel(x * SCALE + dx, y * SCALE + dy, 0xffe5ad, 75 + glow as u32);
             }
         }
     }
 
-    fn pool(&self, c: &mut Canvas, time: f64) {
-        let tint = mix(self.p.near, self.p.horizon, 117);
-        for (i, x) in [176, 186, 197, 210, 218].into_iter().enumerate() {
-            let pos = i as f64 * 3.1 + time * 1.4;
-            let y = (128 + i as i32 % 3 * 3) * SCALE;
-            let x = x * SCALE + (pos.sin() * 5.0) as i32;
-            c.pixel_rect(x - 4, y, 5 + ((pos.cos() + 1.0) * 4.0) as i32, 1, tint);
-        }
-        let bob = (time * 2.7).sin() as i32;
-        let x = 395 + ((time * 0.48 + self.offset).sin() * 23.0) as i32;
-        let direction = if (time * 0.48 + self.offset).cos() < 0.0 {
-            -1
-        } else {
-            1
+    fn water(&self, c: &mut Canvas, time: f64, boat: bool) {
+        let Some((x, y, rx, ry)) = self.props.water else {
+            return;
         };
-        c.pixel_rect(x - 9, 269 + bob, 18, 1, tint);
-        c.pixel_rect(x - 5, 266 + bob, 10, 3, 0xca9f66);
-        c.pixel_rect(x - 3, 265 + bob, 7, 2, 0xefd19b);
-        c.pixel_rect(x + 3 * direction - 2, 262 + bob, 5, 5, 0xeee1b1);
-        c.pixel_rect(x + 4 * direction, 263 + bob, 1, 1, 0x735f55);
-        c.pixel_rect(x + 6 * direction, 264 + bob, 2, 1, 0xf1a46c);
+        let tint = mix(self.p.near, self.p.horizon, 138);
+        let phase = time * if boat { 0.15 } else { 0.39 } + self.offset;
+        let bob = (time * 2.7).sin().round() as i32;
+        for i in 0..16 {
+            let drift = i as f64 * 1.9 + time * 1.58;
+            let row = y * SCALE + ((i * 7) % ry.max(1) - ry / 2) * SCALE;
+            let px = (x - rx + 5) * SCALE
+                + (((i * 19) % (rx * 2 - 8)) * SCALE)
+                + (drift.sin() * 7.0) as i32;
+            let length = 3 + ((drift.cos() + 1.0) * 8.0) as i32;
+            c.pixel_rect(px, row, length, 1, tint);
+        }
+        let direction = if phase.cos() < 0.0 { -1 } else { 1 };
+        let y = y * SCALE + bob;
+        let x = x * SCALE + (phase.sin() * f64::from(rx * (SCALE - 1))) as i32;
+        if boat {
+            let hull = mix(0xaa7359, self.p.shadow, 111);
+            c.pixel_ellipse(x, y + 3, 28, 2, tint);
+            c.pixel_polygon(
+                [
+                    (x - 29, y - 5),
+                    (x + 26, y - 5),
+                    (x + 17, y + 3),
+                    (x - 18, y + 3),
+                ],
+                hull,
+            );
+            c.pixel_rect(x - 26, y - 6, 50, 2, mix(hull, self.p.light, 118));
+            c.pixel_rect(x + 13 * direction, y - 18, 2, 12, hull);
+            c.pixel_rect(x + 13 * direction - 2, y - 19, 6, 8, hull);
+            c.pixel_rect(x + 13 * direction - 1, y - 18, 4, 5, self.p.light);
+            c.pixel_ellipse(
+                x - 6 * direction,
+                y - 15,
+                7,
+                6,
+                mix(0x8d716b, self.p.sky, 85),
+            );
+            c.pixel_ellipse(
+                x - 6 * direction,
+                y - 21,
+                4,
+                4,
+                mix(0xf0ba95, self.p.sky, 80),
+            );
+            c.pixel_rect(x - 6 * direction - 5, y - 25, 11, 3, hull);
+        } else {
+            let feather = mix(0xeab86d, self.p.horizon, 98);
+            c.pixel_ellipse(x - 3 * direction, y + 2, 15, 2, tint);
+            c.pixel_ellipse(x, y, 11, 4, mix(feather, self.p.shadow, 68));
+            c.pixel_ellipse(x - 1, y - 2, 10, 3, feather);
+            c.pixel_ellipse(x - 3 * direction, y - 3, 5, 2, self.p.light);
+            c.pixel_ellipse(
+                x + 7 * direction,
+                y - 6,
+                5,
+                5,
+                mix(feather, self.p.light, 121),
+            );
+            c.pixel_rect(x + 9 * direction, y - 8, 2, 2, self.p.shadow);
+            c.pixel_rect(x + 13 * direction - 2, y - 6, 5, 2, 0xf2a270);
+        }
     }
 
     fn meadow(&self, c: &mut Canvas, time: f64, weather: bool) {
-        for (index, (x, y)) in [(169, 116), (203, 120), (187, 128)].into_iter().enumerate() {
+        for (index, &(x, y)) in self.props.sheep.iter().enumerate() {
             let phase = time * 0.52 + index as f64 * 2.7 + self.offset;
             let x = x * SCALE + (phase.sin() * 14.0) as i32;
             let y = y * SCALE + ((phase * 0.5).sin() * 3.0) as i32;
@@ -227,19 +278,19 @@ impl Motion {
             };
             let wool = mix(self.p.light, self.p.grass, 60);
             let legs = (time * 5.0 + index as f64).sin().round() as i32;
-            c.pixel_rect(x - 10, y, 20, 2, self.p.shadow);
-            c.pixel_rect(x - 6 + legs, y - 3, 2, 4, self.p.edge);
-            c.pixel_rect(x + 3 - legs, y - 3, 2, 4, self.p.edge);
-            c.pixel_rect(x - 7, y - 7, 14, 5, wool);
-            c.pixel_rect(x - 5, y - 9, 10, 3, mix(wool, self.p.light, 93));
-            c.pixel_rect(
-                x + 6 * facing - 2,
-                head_y,
-                5,
-                4,
-                mix(self.p.edge, self.p.shadow, 123),
-            );
-            c.pixel_rect(x + 7 * facing, head_y + 1, 1, 1, self.p.light);
+            c.pixel_ellipse(x, y + 1, 14, 2, self.p.shadow);
+            c.pixel_rect(x - 8 + legs, y - 5, 3, 6, self.p.edge);
+            c.pixel_rect(x + 5 - legs, y - 5, 3, 6, self.p.edge);
+            c.pixel_ellipse(x, y - 8, 12, 7, mix(wool, self.p.edge, 59));
+            for tuft in -2i32..=2 {
+                c.pixel_ellipse(x + tuft * 4, y - 10 + tuft.abs(), 5, 5, wool);
+                c.pixel_rect(x + tuft * 4, y - 13 + tuft.abs(), 3, 1, self.p.light);
+            }
+            let face = mix(self.p.edge, self.p.shadow, 123);
+            let head_y = head_y - 4;
+            c.pixel_ellipse(x + 10 * facing, head_y, 5, 4, face);
+            c.pixel_rect(x + 8 * facing, head_y - 3, 5, 2, face);
+            c.pixel_rect(x + 11 * facing, head_y - 2, 1, 1, self.p.light);
         }
         self.windmill(c, if weather { time } else { 0.0 });
         butterflies(
@@ -250,11 +301,8 @@ impl Motion {
             self.light,
         );
         for (index, grain) in self.particles.iter().take(34).enumerate() {
-            let x = 8 + grain.x as i32 % 495;
-            if (235..329).contains(&x) {
-                continue;
-            }
-            let y = 254 + grain.y as i32 % 38;
+            let x = 8 + grain.x as i32 % (WIDTH - 12);
+            let y = HEIGHT - 33 + grain.y as i32 % 43;
             let sway = if weather {
                 ((time * 2.2 + index as f64 * 0.63).sin() * 3.0) as i32
             } else {
@@ -276,15 +324,18 @@ impl Motion {
     }
 
     fn windmill(&self, c: &mut Canvas, time: f64) {
-        let x = 86 * SCALE;
-        let y = 83 * SCALE;
+        let Some((x, y)) = self.props.mill else {
+            return;
+        };
+        let x = x * SCALE;
+        let y = y * SCALE;
         let metal = mix(self.p.edge, self.p.light, 104);
         let angle = time * 0.95 + 0.28;
         for i in 0..4 {
             let axis = angle + f64::from(i) * TAU / 4.0;
             let (sine, cosine) = axis.sin_cos();
-            for radius in 3..15 {
-                for feather in -1..=1 + i32::from(radius > 7) * 2 {
+            for radius in 3..(13 * SCALE) {
+                for feather in -1..=1 + i32::from(radius > 6 * SCALE) * 5 {
                     let px = f64::from(radius) * cosine - f64::from(feather) * sine;
                     let py = f64::from(radius) * sine + f64::from(feather) * cosine;
                     let color = if feather <= 0 {
@@ -355,7 +406,7 @@ impl Motion {
                     let pulse = (time * 2.1 + particle.phase).sin();
                     let sway = ((time * 1.33 + particle.phase).sin() * 9.0).round() as i32;
                     let x = wrapped(particle.x + time * particle.speed * 5.0, WIDTH);
-                    let y = 143 + (particle.y * 0.44) as i32 + sway;
+                    let y = HEIGHT / 2 + (particle.y * 0.44) as i32 + sway;
                     let glow = if self.light == Light::Night {
                         0xf8d98a
                     } else {
@@ -371,7 +422,7 @@ impl Motion {
                         continue;
                     }
                     let x = wrapped(particle.x + time * particle.speed * 4.7, WIDTH);
-                    let y = 237
+                    let y = HEIGHT * 5 / 8
                         + (particle.y / 5.8) as i32
                         + ((time + particle.phase).sin() * 4.0) as i32;
                     c.shade_pixel(x, y, 0xe2bd80, 141);
@@ -403,19 +454,4 @@ fn butterflies(c: &mut Canvas, time: f64, anchors: &[(i32, i32)], p: Palette, li
         c.pixel_rect(x - 1, y - 3, 3, 1, p.light);
         c.pixel_rect(x, y - 1, 1, 3, p.shadow);
     }
-}
-
-fn pedestrian(c: &mut Canvas, x: i32, y: i32, direction: i32, time: f64, coat: Color, p: Palette) {
-    let step = (time * 7.4).sin().round() as i32;
-    let offset = step.abs();
-    let trim = mix(coat, p.light, 64);
-    c.pixel_rect(x - 6, y + 1, 12, 1, mix(p.path, p.shadow, 146));
-    c.pixel_rect(x - 3 - step, y - 3, 3, 4 - step, p.shadow);
-    c.pixel_rect(x + 1 + step, y - 3, 3, 4 + step, p.shadow);
-    c.pixel_rect(x - 3, y - 12 + offset, 7, 10, coat);
-    c.pixel_rect(x - 3, y - 11 + offset, 7, 2, trim);
-    c.pixel_rect(x - 3, y - 18 + offset, 7, 6, 0xd8a08a);
-    c.pixel_rect(x - 4, y - 19 + offset, 9, 3, p.shadow);
-    c.pixel_rect(x + 2 * direction, y - 15 + offset, 1, 1, p.shadow);
-    c.pixel_rect(x - 4 + step, y - 8 + offset, 2, 4, trim);
 }

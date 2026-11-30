@@ -1,7 +1,9 @@
+mod buildings;
 mod motion;
+mod people;
 mod scenes;
 
-const SCALE: i32 = 2;
+const SCALE: i32 = 3;
 const WORLD_WIDTH: i32 = 256;
 const WORLD_HEIGHT: i32 = 144;
 pub const WIDTH: i32 = WORLD_WIDTH * SCALE;
@@ -188,11 +190,43 @@ impl Canvas {
     }
 
     fn ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
-        let rx = rx * SCALE;
-        let ry = (ry * SCALE).max(1);
+        self.pixel_ellipse(x * SCALE, y * SCALE, rx * SCALE, ry * SCALE, color);
+    }
+
+    fn pixel_ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
+        let ry = ry.max(1);
         for dy in -ry..=ry {
             let span = (rx as f64 * (1.0 - (dy as f64 / ry as f64).powi(2)).sqrt()) as i32;
-            self.pixel_rect(x * SCALE - span, y * SCALE + dy, 2 * span + 1, 1, color);
+            self.pixel_rect(x - span, y + dy, 2 * span + 1, 1, color);
+        }
+    }
+
+    fn polygon<const N: usize>(&mut self, vertices: [(i32, i32); N], color: Color) {
+        self.pixel_polygon(vertices.map(|(x, y)| (x * SCALE, y * SCALE)), color);
+    }
+
+    fn pixel_polygon<const N: usize>(&mut self, vertices: [(i32, i32); N], color: Color) {
+        let top = vertices.iter().map(|&(_, y)| y).min().unwrap_or(0).max(0);
+        let bottom = vertices
+            .iter()
+            .map(|&(_, y)| y)
+            .max()
+            .unwrap_or(0)
+            .min(HEIGHT);
+        for row in top..bottom {
+            let mut crossings = [0; N];
+            let mut count = 0;
+            for (index, &(x, y)) in vertices.iter().enumerate() {
+                let (next_x, next_y) = vertices[(index + 1) % N];
+                if (y <= row && row < next_y) || (next_y <= row && row < y) {
+                    crossings[count] = x + (next_x - x) * (row - y) / (next_y - y);
+                    count += 1;
+                }
+            }
+            crossings[..count].sort_unstable();
+            for &[left, right] in crossings[..count].as_chunks::<2>().0 {
+                self.pixel_rect(left, row, right - left + 1, 1, color);
+            }
         }
     }
 
@@ -439,7 +473,7 @@ mod tests {
     #[test]
     fn portrait_crops_are_centered_and_keep_the_clock_visible() {
         let size = Viewport::cover(1080, 1920);
-        assert_eq!((size.x, size.y, size.w, size.h), (175, 0, 162, 288));
+        assert_eq!((size.x, size.y, size.w, size.h), (262, 0, 243, 432));
         let settings = Settings::default();
         let base = render(settings, Moment::SAMPLE, 0, size);
         let overlay = render(

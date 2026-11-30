@@ -35,7 +35,7 @@ use winviron::art::{Animation, Light, Moment, Scene, Settings, Viewport};
 const TITLE: &str = "Winviron";
 const CLASS: &str = "WinvironDesktopWindow";
 const PREVIEW: (i32, i32, i32, i32) = (24, 85, 640, 360);
-const CONTENT: (i32, i32) = (930, 535);
+const CONTENT: (i32, i32) = (930, 552);
 const SCENE: usize = 100;
 const LIGHT: usize = 101;
 const SEED: usize = 102;
@@ -111,6 +111,7 @@ struct App {
     now: Moment,
     live: Option<live::LiveWallpaper>,
     live_covered: bool,
+    live_attempts: u8,
     frame_timer: bool,
     applied: Option<Applied>,
     job: Option<Job>,
@@ -260,6 +261,7 @@ impl App {
             now,
             live: None,
             live_covered: false,
+            live_attempts: 0,
             frame_timer: false,
             applied: None,
             job: None,
@@ -396,7 +398,7 @@ impl App {
             "Choose a scene, then apply it to your desktop.",
             0,
             0,
-            (24, 501, 882, 26),
+            (24, 496, 882, 48),
         );
 
         unsafe {
@@ -501,28 +503,35 @@ impl App {
         }
     }
 
-    fn attach_live(&mut self) -> &'static str {
+    fn attach_live(&mut self) -> String {
         let Some(item) = self.applied.filter(|item| item.settings.animate) else {
             self.live = None;
             self.live_covered = false;
-            return "Wallpaper applied as a still image.";
+            self.live_attempts = 0;
+            return "Wallpaper applied as a still image.".into();
         };
         if self.live.as_ref().is_none_or(|live| !live.usable()) {
             self.live = None;
-            self.live = live::LiveWallpaper::attach(
+            self.live_covered = false;
+            match live::LiveWallpaper::attach(
                 self.instance,
                 item.settings,
                 self.now,
                 self.start_time.elapsed().as_secs_f64(),
-            )
-            .ok();
+            ) {
+                Ok(live) => self.live = Some(live),
+                Err(error) => {
+                    let detail = error.to_string();
+                    return format!(
+                        "Live wallpaper unavailable. {}. Still wallpaper applied.",
+                        detail.trim_end_matches('.')
+                    );
+                }
+            }
         }
+        self.live_attempts = 0;
         self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
-        if self.live.is_some() {
-            "Live wallpaper applied. Hide to tray to keep it running."
-        } else {
-            "Live desktop unavailable. Winviron applied a still wallpaper."
-        }
+        "Live wallpaper applied. Hide to tray to keep it running.".into()
     }
 
     fn read_preview(&mut self) {
@@ -552,6 +561,7 @@ impl App {
         let track = self.job.is_some()
             || self.preview_visible()
             || self.live.is_some()
+            || self.live_attempts > 0
             || self.applied.is_some_and(|item| {
                 let settings = item.settings;
                 settings.refresh
@@ -587,11 +597,17 @@ impl App {
         }
         self.now = local_time();
         if self.live.as_ref().is_some_and(|live| !live.usable()) {
+            self.live = None;
+            self.live_attempts = 3;
+        }
+        if self.live_attempts > 0 {
+            self.live_attempts -= 1;
             let message = self.attach_live();
-            self.status(message);
+            self.status(&message);
         }
         self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
         if self.live.is_none()
+            && self.live_attempts == 0
             && let Some(last) = self.applied.filter(|item| item.settings.refresh)
         {
             let next = Applied {
@@ -671,11 +687,12 @@ impl App {
                 self.applied = Some(job.request);
                 if job.explicit {
                     self.now = local_time();
+                    self.live_attempts = 3;
                     let message = self.attach_live();
                     if let Some(warning) = warning {
                         self.status(&format!("{message} Could not save preferences. {warning}"));
                     } else {
-                        self.status(message);
+                        self.status(&message);
                     }
                 }
             }
@@ -926,8 +943,9 @@ unsafe extern "system" fn window_proc(
                         app.show();
                     }
                     if app.applied.is_some_and(|item| item.settings.animate) {
+                        app.live_attempts = 3;
                         let status = app.attach_live();
-                        app.status(status);
+                        app.status(&status);
                         app.wake_timer();
                     }
                 }
