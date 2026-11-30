@@ -1,3 +1,4 @@
+mod live;
 mod wallpaper;
 
 use std::{
@@ -10,7 +11,7 @@ use std::{
     ptr::{null, null_mut},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use wallpaper::{local_time, screen_size, wide};
@@ -29,7 +30,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
-use winviron::art::{Canvas, HEIGHT, Light, Moment, Scene, Settings, Viewport, WIDTH, render};
+use winviron::art::{Animation, Light, Moment, Scene, Settings, Viewport};
 
 const TITLE: &str = "Winviron";
 const CLASS: &str = "WinvironDesktopWindow";
@@ -47,8 +48,10 @@ const EXPORT: usize = 108;
 const HIDE: usize = 109;
 const TRAY_OPEN: usize = 110;
 const TRAY_QUIT: usize = 111;
+const ANIMATE: usize = 112;
 
 const TIMER: usize = 1;
+const FRAME_TIMER: usize = 2;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SHOW_MESSAGE: u32 = WM_APP + 2;
 const COMPLETE_MESSAGE: u32 = WM_APP + 3;
@@ -99,11 +102,16 @@ struct App {
     clock: HWND,
     weather: HWND,
     refresh: HWND,
+    animate: HWND,
     apply: HWND,
     status: HWND,
     settings: Settings,
-    preview: Canvas,
-    preview_key: FrameKey,
+    preview: Animation,
+    start_time: Instant,
+    now: Moment,
+    live: Option<live::LiveWallpaper>,
+    live_covered: bool,
+    frame_timer: bool,
     applied: Option<Applied>,
     job: Option<Job>,
     tray: bool,
@@ -243,17 +251,23 @@ impl App {
             clock: null_mut(),
             weather: null_mut(),
             refresh: null_mut(),
+            animate: null_mut(),
             apply: null_mut(),
             status: null_mut(),
             settings,
-            preview: render(settings, now, now.phase(), Viewport::FULL),
-            preview_key: FrameKey::new(settings, now),
+            preview: Animation::default(),
+            start_time: Instant::now(),
+            now,
+            live: None,
+            live_covered: false,
+            frame_timer: false,
             applied: None,
             job: None,
             tray: false,
             timer: false,
         };
         app.build_form();
+        app.update_preview();
         app
     }
 
@@ -345,22 +359,29 @@ impl App {
             CHECK,
             (688, 247, 218, 24),
         );
-        self.refresh = self.control(
+        self.animate = self.control(
             "BUTTON",
-            "Keep &wallpaper up to date",
-            REFRESH,
+            "Animate &wallpaper",
+            ANIMATE,
             CHECK,
             (688, 276, 218, 24),
+        );
+        self.refresh = self.control(
+            "BUTTON",
+            "Refresh &still wallpaper",
+            REFRESH,
+            CHECK,
+            (688, 302, 218, 24),
         );
         self.apply = self.control(
             "BUTTON",
             "&Apply wallpaper",
             APPLY,
             TAB,
-            (688, 326, 218, 35),
+            (688, 343, 218, 35),
         );
-        self.control("BUTTON", "Save &PNG…", EXPORT, TAB, (688, 369, 218, 33));
-        self.control("BUTTON", "&Hide to tray", HIDE, TAB, (688, 412, 218, 33));
+        self.control("BUTTON", "Save &PNG…", EXPORT, TAB, (688, 385, 218, 33));
+        self.control("BUTTON", "&Hide to tray", HIDE, TAB, (688, 426, 218, 33));
         self.control("STATIC", "&Seed", 0, 0, (24, 464, 45, 24));
         self.seed = self.control(
             "EDIT",
@@ -406,6 +427,7 @@ impl App {
                 (self.clock, self.settings.clock),
                 (self.weather, self.settings.weather),
                 (self.refresh, self.settings.refresh),
+                (self.animate, self.settings.animate),
             ] {
                 SendMessageW(control, BM_SETCHECK, usize::from(checked), 0);
             }
@@ -434,24 +456,72 @@ impl App {
             clock: checked(self.clock),
             weather: checked(self.weather),
             refresh: checked(self.refresh),
+            animate: checked(self.animate),
         })
     }
 
-    fn update_preview(&mut self, now: Moment, force: bool) {
-        let key = FrameKey::new(self.settings, now);
-        if force || key != self.preview_key {
-            self.preview = render(self.settings, now, now.phase(), Viewport::FULL);
-            self.preview_key = key;
-            let (x, y, w, h) = PREVIEW;
-            let rect = RECT {
-                left: self.px(x),
-                top: self.px(y),
-                right: self.px(x + w),
-                bottom: self.px(y + h),
-            };
-            unsafe {
-                InvalidateRect(self.window, &rect, 0);
-            }
+    fn preview_area(&self) -> RECT {
+        let (x, y, w, h) = PREVIEW;
+        RECT {
+            left: self.px(x),
+            top: self.px(y),
+            right: self.px(x + w),
+            bottom: self.px(y + h),
+        }
+    }
+
+    fn preview_visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.window) != 0 && IsIconic(self.window) == 0 }
+    }
+
+    fn update_preview(&mut self) {
+        self.preview.draw(
+            self.settings,
+            self.now,
+            self.start_time.elapsed().as_secs_f64(),
+            Viewport::FULL,
+        );
+        unsafe {
+            InvalidateRect(self.window, &self.preview_area(), 0);
+        }
+    }
+
+    fn frame(&mut self) {
+        if self.preview_visible() {
+            self.update_preview();
+        }
+        if let (Some(live), Some(applied)) = (&self.live, self.applied)
+            && !self.live_covered
+        {
+            live.draw(
+                applied.settings,
+                self.now,
+                self.start_time.elapsed().as_secs_f64(),
+            );
+        }
+    }
+
+    fn attach_live(&mut self) -> &'static str {
+        let Some(item) = self.applied.filter(|item| item.settings.animate) else {
+            self.live = None;
+            self.live_covered = false;
+            return "Wallpaper applied as a still image.";
+        };
+        if self.live.as_ref().is_none_or(|live| !live.usable()) {
+            self.live = None;
+            self.live = live::LiveWallpaper::attach(
+                self.instance,
+                item.settings,
+                self.now,
+                self.start_time.elapsed().as_secs_f64(),
+            )
+            .ok();
+        }
+        self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
+        if self.live.is_some() {
+            "Live wallpaper applied. Hide to tray to keep it running."
+        } else {
+            "Live desktop unavailable. Winviron applied a still wallpaper."
         }
     }
 
@@ -459,7 +529,8 @@ impl App {
         match self.read_settings() {
             Ok(settings) => {
                 self.settings = settings;
-                self.update_preview(local_time(), true);
+                self.now = local_time();
+                self.update_preview();
                 self.status(if self.applied.is_some() {
                     "Preview changed. Apply wallpaper to update your desktop."
                 } else {
@@ -477,20 +548,27 @@ impl App {
     }
 
     fn wake_timer(&mut self) {
-        let changing = |settings: Settings| {
-            settings.weather || settings.clock || settings.light == Light::Local
-        };
-        let preview_active =
-            unsafe { IsWindowVisible(self.window) != 0 && IsIconic(self.window) == 0 };
+        let frames = self.preview_visible() || (self.live.is_some() && !self.live_covered);
         let track = self.job.is_some()
-            || (preview_active && changing(self.settings))
-            || self
-                .applied
-                .is_some_and(|item| item.settings.refresh && changing(item.settings));
-        if self.timer != track {
-            unsafe {
+            || self.preview_visible()
+            || self.live.is_some()
+            || self.applied.is_some_and(|item| {
+                let settings = item.settings;
+                settings.refresh
+                    && (settings.weather || settings.clock || settings.light == Light::Local)
+            });
+        unsafe {
+            if self.frame_timer != frames {
+                if frames {
+                    self.frame_timer = SetTimer(self.window, FRAME_TIMER, 33, None) != 0;
+                } else {
+                    KillTimer(self.window, FRAME_TIMER);
+                    self.frame_timer = false;
+                }
+            }
+            if self.timer != track {
                 if track {
-                    self.timer = SetTimer(self.window, TIMER, 5000, None) != 0;
+                    self.timer = SetTimer(self.window, TIMER, 1000, None) != 0;
                 } else {
                     KillTimer(self.window, TIMER);
                     self.timer = false;
@@ -507,20 +585,25 @@ impl App {
         {
             self.finish();
         }
-        let now = local_time();
-        if unsafe { IsWindowVisible(self.window) != 0 && IsIconic(self.window) == 0 } {
-            self.update_preview(now, false);
+        self.now = local_time();
+        if self.live.as_ref().is_some_and(|live| !live.usable()) {
+            let message = self.attach_live();
+            self.status(message);
         }
-        if let Some(last) = self.applied.filter(|item| item.settings.refresh) {
+        self.live_covered = self.live.as_ref().is_some_and(live::LiveWallpaper::covered);
+        if self.live.is_none()
+            && let Some(last) = self.applied.filter(|item| item.settings.refresh)
+        {
             let next = Applied {
-                frame: FrameKey::new(last.settings, now),
+                frame: FrameKey::new(last.settings, self.now),
                 size: screen_size(),
                 ..last
             };
             if next.frame != last.frame || next.size != last.size {
-                self.start(next, now, false);
+                self.start(next, self.now, false);
             }
         }
+        self.wake_timer();
     }
 
     fn start(&mut self, request: Applied, now: Moment, explicit: bool) {
@@ -586,16 +669,14 @@ impl App {
         match result {
             Ok(Ok(warning)) => {
                 self.applied = Some(job.request);
-                if let Some(warning) = warning {
-                    self.status(&format!(
-                        "Wallpaper applied. Could not save preferences. {warning}"
-                    ));
-                } else if job.explicit {
-                    self.status(if job.request.settings.refresh {
-                        "Wallpaper applied. Hide to tray to keep it updated."
+                if job.explicit {
+                    self.now = local_time();
+                    let message = self.attach_live();
+                    if let Some(warning) = warning {
+                        self.status(&format!("{message} Could not save preferences. {warning}"));
                     } else {
-                        "Wallpaper applied as a still image."
-                    });
+                        self.status(message);
+                    }
                 }
             }
             Ok(Err(error)) => {
@@ -706,7 +787,8 @@ impl App {
             ShowWindow(self.window, SW_RESTORE);
             SetForegroundWindow(self.window);
         }
-        self.update_preview(local_time(), true);
+        self.now = local_time();
+        self.update_preview();
         self.tick();
         self.wake_timer();
     }
@@ -744,37 +826,14 @@ impl App {
     }
 
     fn paint(&self) {
-        let mut paint = PAINTSTRUCT::default();
-        let bitmap = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: WIDTH,
-                biHeight: -HEIGHT,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..BITMAPINFOHEADER::default()
-            },
-            ..BITMAPINFO::default()
-        };
-        let (x, y, w, h) = PREVIEW;
         unsafe {
+            let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            SetStretchBltMode(dc, COLORONCOLOR);
-            StretchDIBits(
+            live::blit(
                 dc,
-                self.px(x),
-                self.px(y),
-                self.px(w),
-                self.px(h),
-                0,
-                0,
-                WIDTH,
-                HEIGHT,
-                self.preview.pixels.as_ptr().cast(),
-                &bitmap,
-                DIB_RGB_COLORS,
-                SRCCOPY,
+                self.preview.current_frame(),
+                self.preview_area(),
+                Viewport::FULL,
             );
             EndPaint(self.window, &paint);
         }
@@ -786,7 +845,7 @@ impl App {
         match (id, notification) {
             (SCENE | LIGHT, CBN_SELCHANGE)
             | (SEED, EN_CHANGE)
-            | (CLOCK | WEATHER | REFRESH, BN_CLICKED) => {
+            | (CLOCK | WEATHER | REFRESH | ANIMATE, BN_CLICKED) => {
                 self.read_preview();
                 self.wake_timer();
             }
@@ -816,8 +875,10 @@ impl App {
         if let Some(job) = self.job.take() {
             let _ = job.thread.join();
         }
+        self.live = None;
         unsafe {
             KillTimer(self.window, TIMER);
+            KillTimer(self.window, FRAME_TIMER);
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
             DestroyWindow(self.window);
             DeleteObject(self.font);
@@ -844,6 +905,7 @@ unsafe extern "system" fn window_proc(
                 WM_COMMAND => app.command(wparam),
                 WM_PAINT => app.paint(),
                 WM_TIMER if wparam == TIMER => app.tick(),
+                WM_TIMER if wparam == FRAME_TIMER => app.frame(),
                 WM_DISPLAYCHANGE | WM_TIMECHANGE => app.tick(),
                 WM_SIZE => {
                     app.wake_timer();
@@ -859,9 +921,14 @@ unsafe extern "system" fn window_proc(
                     WM_RBUTTONUP => app.tray_menu(),
                     _ => {}
                 },
-                other if other == app.taskbar_created && app.tray => {
-                    if !app.tray_icon(NIM_ADD) {
+                other if other == app.taskbar_created => {
+                    if app.tray && !app.tray_icon(NIM_ADD) {
                         app.show();
+                    }
+                    if app.applied.is_some_and(|item| item.settings.animate) {
+                        let status = app.attach_live();
+                        app.status(status);
+                        app.wake_timer();
                     }
                 }
                 _ => return DefWindowProcW(window, message, wparam, lparam),

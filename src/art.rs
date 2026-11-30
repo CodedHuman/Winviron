@@ -1,7 +1,11 @@
+mod motion;
 mod scenes;
 
-pub const WIDTH: i32 = 256;
-pub const HEIGHT: i32 = 144;
+const SCALE: i32 = 2;
+const WORLD_WIDTH: i32 = 256;
+const WORLD_HEIGHT: i32 = 144;
+pub const WIDTH: i32 = WORLD_WIDTH * SCALE;
+pub const HEIGHT: i32 = WORLD_HEIGHT * SCALE;
 pub type Color = u32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +87,7 @@ pub struct Settings {
     pub clock: bool,
     pub weather: bool,
     pub refresh: bool,
+    pub animate: bool,
 }
 
 impl Default for Settings {
@@ -94,6 +99,7 @@ impl Default for Settings {
             clock: false,
             weather: true,
             refresh: true,
+            animate: true,
         }
     }
 }
@@ -163,12 +169,14 @@ impl Canvas {
     }
 
     fn dot(&mut self, x: i32, y: i32, color: Color) {
-        if (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
-            self.pixels[(y * WIDTH + x) as usize] = color;
-        }
+        self.rect(x, y, 1, 1, color);
     }
 
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
+        self.pixel_rect(x * SCALE, y * SCALE, w * SCALE, h * SCALE, color);
+    }
+
+    fn pixel_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
         let left = x.clamp(0, WIDTH) as usize;
         let right = (x + w).clamp(0, WIDTH) as usize;
         if left < right {
@@ -180,9 +188,18 @@ impl Canvas {
     }
 
     fn ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
+        let rx = rx * SCALE;
+        let ry = (ry * SCALE).max(1);
         for dy in -ry..=ry {
             let span = (rx as f64 * (1.0 - (dy as f64 / ry as f64).powi(2)).sqrt()) as i32;
-            self.rect(x - span, y + dy, 2 * span + 1, 1, color);
+            self.pixel_rect(x * SCALE - span, y * SCALE + dy, 2 * span + 1, 1, color);
+        }
+    }
+
+    fn shade_pixel(&mut self, x: i32, y: i32, color: Color, alpha: u32) {
+        if (0..WIDTH).contains(&x) && (0..HEIGHT).contains(&y) {
+            let pixel = &mut self.pixels[(y * WIDTH + x) as usize];
+            *pixel = mix(*pixel, color, alpha);
         }
     }
 
@@ -210,18 +227,72 @@ impl Canvas {
     }
 }
 
+/// Holds the seed-dependent backdrop and reuses the frame buffer between draws.
+pub struct Animation {
+    key: Option<(Scene, u64, Light)>,
+    background: Canvas,
+    frame: Canvas,
+    motion: Option<motion::Motion>,
+    sky: Vec<bool>,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            key: None,
+            background: Canvas::new(),
+            frame: Canvas::new(),
+            motion: None,
+            sky: vec![false; (WIDTH * HEIGHT) as usize],
+        }
+    }
+}
+
+impl Animation {
+    pub fn current_frame(&self) -> &Canvas {
+        &self.frame
+    }
+
+    pub fn draw(
+        &mut self,
+        settings: Settings,
+        moment: Moment,
+        seconds: f64,
+        viewport: Viewport,
+    ) -> &Canvas {
+        let light = settings.light.at(moment.hour);
+        let key = (settings.scene, settings.seed, light);
+        if self.key != Some(key) {
+            let props = scenes::paint(
+                &mut self.background,
+                &mut self.sky,
+                settings.scene,
+                settings.seed,
+                light,
+            );
+            self.motion = Some(motion::Motion::new(
+                settings.scene,
+                settings.seed,
+                light,
+                props,
+            ));
+            self.key = Some(key);
+        }
+        self.frame.pixels.copy_from_slice(&self.background.pixels);
+        if let Some(motion) = &self.motion {
+            motion.draw(&mut self.frame, &self.sky, seconds, settings.weather);
+        }
+        if settings.clock {
+            clock(&mut self.frame, moment, viewport);
+        }
+        &self.frame
+    }
+}
+
 pub fn render(settings: Settings, moment: Moment, phase: u32, viewport: Viewport) -> Canvas {
-    let mut canvas = Canvas::new();
-    let mut random = Random(settings.seed);
-    let light = settings.light.at(moment.hour);
-    scenes::paint(&mut canvas, &mut random, settings.scene, light);
-    if settings.weather {
-        scenes::weather(&mut canvas, settings.scene, light, settings.seed, phase);
-    }
-    if settings.clock {
-        clock(&mut canvas, moment, viewport);
-    }
-    canvas
+    let mut animation = Animation::default();
+    animation.draw(settings, moment, f64::from(phase) * 0.83, viewport);
+    animation.frame
 }
 
 struct Random(u64);
@@ -256,6 +327,12 @@ fn clock(canvas: &mut Canvas, time: Moment, view: Viewport) {
     const MONTHS: [&str; 12] = [
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ];
+    let view = Viewport {
+        x: (view.x + SCALE - 1) / SCALE,
+        y: (view.y + SCALE - 1) / SCALE,
+        w: (view.x + view.w) / SCALE - (view.x + SCALE - 1) / SCALE,
+        h: (view.y + view.h) / SCALE - (view.y + SCALE - 1) / SCALE,
+    };
     let day = DAYS[usize::from(time.weekday) % DAYS.len()];
     let month = MONTHS[usize::from(time.month.saturating_sub(1)) % MONTHS.len()];
     let date = format!("{day} {:02} {month}", time.day);
@@ -362,7 +439,7 @@ mod tests {
     #[test]
     fn portrait_crops_are_centered_and_keep_the_clock_visible() {
         let size = Viewport::cover(1080, 1920);
-        assert_eq!((size.x, size.y, size.w, size.h), (87, 0, 81, 144));
+        assert_eq!((size.x, size.y, size.w, size.h), (175, 0, 162, 288));
         let settings = Settings::default();
         let base = render(settings, Moment::SAMPLE, 0, size);
         let overlay = render(
@@ -397,7 +474,7 @@ mod tests {
             weather: false,
             ..settings
         };
-        assert_eq!(draw(still, 0), draw(still, 1));
+        assert_ne!(draw(still, 0), draw(settings, 0));
         assert_ne!(
             draw(still, 1),
             draw(
@@ -411,5 +488,27 @@ mod tests {
         assert_eq!(Light::Local.at(5), Light::Dusk);
         assert_eq!(Light::Local.at(7), Light::Day);
         assert_eq!(Light::Local.at(20), Light::Night);
+    }
+    #[test]
+    fn animation_reuses_buffers_and_moves_every_scene_within_a_second() {
+        let mut animation = Animation::default();
+        for scene in Scene::ALL {
+            let settings = Settings {
+                scene,
+                ..Settings::default()
+            };
+            let first = animation.draw(settings, Moment::SAMPLE, 1.0, Viewport::FULL);
+            let pointer = first.pixels.as_ptr();
+            let pixels = first.pixels.clone();
+            let later = animation.draw(settings, Moment::SAMPLE, 1.25, Viewport::FULL);
+            assert_eq!(pointer, later.pixels.as_ptr());
+            assert_ne!(pixels, later.pixels);
+            assert_eq!(
+                pixels,
+                animation
+                    .draw(settings, Moment::SAMPLE, 1.0, Viewport::FULL)
+                    .pixels
+            );
+        }
     }
 }

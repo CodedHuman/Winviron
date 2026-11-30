@@ -2,18 +2,20 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron builds small worlds from a seed and turns them into wallpapers. Pick a scene, change the light, and optionally add a pixel clock and date. Everything renders locally in Rust.
+Winviron builds small animated worlds from a seed and brings them to your Windows desktop. Pick a scene, change the light, and optionally add a pixel clock and date. Everything renders locally in Rust.
 
-![Lantern Town at night, with glowing shop windows and a pixel clock](docs/lantern-town.png)
+![Animated Lantern Town at night with pedestrians, chimney smoke, and a pixel clock](docs/lantern-town.webp)
+
+[View the still image](docs/lantern-town.png)
 
 ## Scenes
 
 | Scene | What you’ll find |
 | --- | --- |
-| **Lantern Town** | A cobbled main street, little cottages, and warm lanterns under a crescent moon. |
-| **Fernwood Trail** | A winding trail through layered pines, mossy rocks, and mushrooms. |
-| **Bramble Meadow** | A cottage by a wildflower field, with grazing sheep and a breeze. |
-| **Snowfall Hollow** | Snow-covered evergreens, warm cabin windows, and falling snow. |
+| **Lantern Town** | Townsfolk on a cobbled main street, drifting chimney smoke, and glowing lanterns. |
+| **Fernwood Trail** | A trail through layered pines, a duck on a rippling pond, and butterflies or fireflies. |
+| **Bramble Meadow** | A cottage by a wildflower field, wandering sheep, and a windmill turning in the breeze. |
+| **Snowfall Hollow** | Snow-covered evergreens, warm cabin windows, and flakes falling at different speeds. |
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">
@@ -26,12 +28,14 @@ Winviron builds small worlds from a seed and turns them into wallpapers. Pick a 
 Winviron targets Windows 10 and 11. Download the **winviron-windows-x64** artifact from a successful [Windows build on `dev`](https://github.com/CodedHuman/Winviron/actions/workflows/windows.yml?query=branch%3Adev), extract it, and open `winviron.exe`.
 
 1. Select a scene and set the lighting to **Day**, **Dusk**, **Night**, or **Follow local time**. Enter a seed to revisit a layout or choose **Shuffle seed** for a new one.
-2. Turn on the clock, date, or weather as desired, then click **Apply wallpaper**. In Windows **Settings → Personalization → Background**, use **Fill** for the intended crop.
-3. With **Keep wallpaper up to date** selected, click **Hide to tray** to keep refreshing after you close the preview. Double-click the tray icon to reopen Winviron. Right-click it and choose **Quit** to stop refreshing. Windows keeps the last applied image.
+2. Leave **Animate wallpaper** selected and click **Apply wallpaper**. You can show the clock and date, or toggle weather effects such as falling snow and drifting clouds.
+3. Click **Hide to tray** to keep the wallpaper running. Double-click the tray icon to reopen Winviron, or right-click it and choose **Quit** to return to the last applied still.
 
-**Save PNG** exports a full-size still using the same crop as the wallpaper. Your last applied preferences are saved locally. Click **Apply wallpaper** after reopening Winviron to resume updates.
+The animated preview and wallpaper target 30 frames per second. The live wallpaper plays behind the desktop icons on the primary monitor on compatible Windows Explorer desktops. It pauses when a maximized or fullscreen foreground window covers that monitor. Secondary monitors use the still image. If Windows cannot host the animation, Winviron applies a still and shows that status in the app.
 
-Dynamic wallpaper updates use the Windows picture background. Weather advances once a minute instead of playing continuously. Local lighting uses day from 07:00–17:59, dusk from 05:00–06:59 and 18:00–19:59, and night from 20:00–04:59. Winviron sends the same image to all monitors, cropped for the primary display and sized up to 3840 × 2160. Monitors with different aspect ratios may crop it differently.
+**Refresh still wallpaper** keeps a picture background updated when the clock, lighting, or weather changes. Use **Fill** in Windows **Settings → Personalization → Background** for the intended crop. **Save PNG** exports a still at the primary display’s aspect ratio, up to 3840 × 2160. Winviron remembers your last applied settings. Click **Apply wallpaper** after reopening to resume.
+
+Local lighting follows your clock. Day runs from 07:00–17:59, dusk from 05:00–06:59 and 18:00–19:59, and night from 20:00–04:59.
 
 ## Build from source
 
@@ -51,7 +55,7 @@ cargo run --release --locked --example render -- town night 408 lantern-town.png
 cargo test --locked --all-targets
 ```
 
-The renderer draws a 256 × 144 canvas and scales it with nearest-neighbor sampling. Winviron writes compressed PNGs and applies the wallpaper on a worker thread. The tray process uses no graphics loop. It only generates a new wallpaper when an enabled feature or the primary display size changes.
+The renderer caches the seeded backdrop, draws motion into a reusable 512 × 288 frame, and scales it with nearest-neighbor sampling. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
 
 ## License
 

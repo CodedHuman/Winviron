@@ -1,22 +1,24 @@
-use super::{Canvas, Color, HEIGHT, Light, Random, Scene, WIDTH, mix};
+use super::{
+    Canvas, Color, Light, Random, SCALE, Scene, WORLD_HEIGHT as HEIGHT, WORLD_WIDTH as WIDTH, mix,
+};
 
 #[derive(Clone, Copy)]
-struct Palette {
-    sky: Color,
-    horizon: Color,
-    cloud: Color,
-    far: Color,
-    middle: Color,
-    near: Color,
-    ground: Color,
-    shadow: Color,
-    grass: Color,
-    path: Color,
-    edge: Color,
-    light: Color,
+pub(super) struct Palette {
+    pub sky: Color,
+    pub horizon: Color,
+    pub cloud: Color,
+    pub far: Color,
+    pub middle: Color,
+    pub near: Color,
+    pub ground: Color,
+    pub shadow: Color,
+    pub grass: Color,
+    pub path: Color,
+    pub edge: Color,
+    pub light: Color,
 }
 
-fn palette(scene: Scene, light: Light) -> Palette {
+pub(super) fn palette(scene: Scene, light: Light) -> Palette {
     let (top, low, far, middle, near, ground, shadow, grass, path, edge) = match scene {
         Scene::Town => (
             0x689fb7, 0xf8c69d, 0x9299a1, 0x78868a, 0x546e69, 0x6e8966, 0x455b59, 0xa5a26d,
@@ -72,24 +74,46 @@ fn palette(scene: Scene, light: Light) -> Palette {
     }
 }
 
-pub(super) fn paint(c: &mut Canvas, rng: &mut Random, scene: Scene, light: Light) {
+#[derive(Default)]
+pub(super) struct Props {
+    pub chimneys: Vec<(i32, i32)>,
+}
+
+pub(super) fn paint(
+    c: &mut Canvas,
+    sky_mask: &mut [bool],
+    scene: Scene,
+    seed: u64,
+    light: Light,
+) -> Props {
     let p = palette(scene, light);
-    sky(c, rng, p, light);
+    let mut props = Props::default();
+    let mut rng = Random(seed);
+    c.pixels.fill(u32::MAX);
     match scene {
-        Scene::Town => town(c, rng, p, light),
-        Scene::Forest => forest(c, rng, p),
-        Scene::Meadow => meadow(c, rng, p, light),
-        Scene::Snow => snow(c, rng, p, light),
+        Scene::Town => town(c, &mut rng, p, light, &mut props),
+        Scene::Forest => forest(c, &mut rng, p),
+        Scene::Meadow => meadow(c, &mut rng, p, light, &mut props),
+        Scene::Snow => snow(c, &mut rng, p, light, &mut props),
     }
+    let mut backdrop = Canvas::new();
+    sky(&mut backdrop, &mut Random(seed ^ 0xdc1783f0), p, light);
+    for ((pixel, is_sky), backdrop) in c.pixels.iter_mut().zip(sky_mask).zip(backdrop.pixels) {
+        *is_sky = *pixel == u32::MAX;
+        if *is_sky {
+            *pixel = backdrop;
+        }
+    }
+    props
 }
 
 fn sky(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
-    for y in 0..90 {
-        let shade = (y / 5 * 5 * 256 / 89) as u32;
-        c.rect(0, y, WIDTH, 1, mix(p.sky, p.horizon, shade));
-        if y % 5 == 4 {
-            for x in (y % 2..WIDTH).step_by(2) {
-                c.dot(x, y, mix(p.sky, p.horizon, shade + 8));
+    for y in 0..90 * SCALE {
+        let shade = (y / 6 * 6 * 256 / (90 * SCALE)) as u32;
+        c.pixel_rect(0, y, WIDTH * SCALE, 1, mix(p.sky, p.horizon, shade));
+        if y % 6 == 5 {
+            for x in (y % 2..WIDTH * SCALE).step_by(2) {
+                c.pixel_rect(x, y, 1, 1, mix(p.sky, p.horizon, (shade + 8).min(256)));
             }
         }
     }
@@ -100,13 +124,19 @@ fn sky(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
             let star_x = rng.range(1, WIDTH - 1);
             let y = rng.range(2, 64);
             let color = rng.pick(&[0x646783, 0x8883a0, 0xc0a2aa, 0xe9ceaf]);
-            c.dot(star_x, y, color);
+            c.pixel_rect(star_x * SCALE, y * SCALE, 1 + rng.range(0, 2), 1, color);
             if rng.range(0, 17) == 0 {
                 c.rect(star_x - 1, y, 3, 1, color);
                 c.rect(star_x, y - 1, 1, 3, color);
             }
         }
-        let sky = |y| mix(p.sky, p.horizon, (y / 5 * 5 * 256 / 89) as u32);
+        let sky = |y| {
+            mix(
+                p.sky,
+                p.horizon,
+                (y * SCALE / 6 * 6 * 256 / (90 * SCALE)) as u32,
+            )
+        };
         c.ellipse(x, y, 10, 10, mix(sky(y), p.light, 47));
         c.ellipse(x, y, 8, 8, p.light);
         for dy in -7i32..=7 {
@@ -125,17 +155,6 @@ fn sky(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
             1,
             mix(p.light, p.horizon, 70),
         );
-    }
-    for (anchor, base) in [(21, 22), (75, 42), (222, 37), (109, 13), (3, 56)] {
-        let x = anchor + rng.range(-10, 11);
-        let y = base + rng.range(-4, 5);
-        let w = rng.range(14, 29);
-        let shade = mix(p.cloud, mix(p.sky, p.horizon, (y * 256 / 89) as u32), 56);
-        c.ellipse(x, y + 1, w, 3, shade);
-        c.ellipse(x + 3, y - 1, w * 2 / 3, 4, shade);
-        c.ellipse(x - 4, y - 3, w / 3, 4, p.cloud);
-        c.rect(x - w - 7, y + 3, w + 8, 1, shade);
-        c.rect(x + 4, y + 6, w - 2, 1, shade);
     }
 }
 
@@ -272,6 +291,14 @@ fn broadleaf(c: &mut Canvas, rng: &mut Random, x: i32, y: i32, size: i32, p: Pal
 
 fn terrain(c: &mut Canvas, rng: &mut Random, y: i32, p: Palette) {
     c.rect(0, y, WIDTH, HEIGHT - y, p.ground);
+    // Fine stippling adds surface detail between the larger blades and stones.
+    let mut detail = Random(rng.0 ^ 0xe8bf47);
+    for _ in 0..1950 {
+        let x = detail.range(0, WIDTH * SCALE);
+        let at = detail.range(y * SCALE, HEIGHT * SCALE);
+        let color = detail.pick(&[mix(p.ground, p.grass, 76), mix(p.ground, p.shadow, 91)]);
+        c.pixel_rect(x, at, detail.range(1, 5), 1, color);
+    }
     for _ in 0..900 {
         let x = rng.range(0, WIDTH);
         let at = rng.range(y, HEIGHT);
@@ -363,7 +390,7 @@ struct Cottage {
 }
 
 impl Cottage {
-    fn paint(&self, c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
+    fn paint(&self, c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) -> (i32, i32) {
         let Self {
             x,
             y,
@@ -444,6 +471,7 @@ impl Cottage {
                 c.dot(window + 4, y - 6, 0xe7ab7c);
             }
         }
+        (x + w * 3 / 4 + 2, roof_top - 2)
     }
 }
 
@@ -475,7 +503,7 @@ fn fence(c: &mut Canvas, x: i32, y: i32, len: i32, p: Palette) {
     }
 }
 
-fn town(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
+fn town(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light, props: &mut Props) {
     ridge(c, rng, 74, 23, 31, p.far);
     ridge(c, rng, 81, 18, 26, p.middle);
     distant_pines(c, rng, 82, 13, p.near);
@@ -522,7 +550,7 @@ fn town(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
             wall,
             snow: false,
         };
-        house.paint(c, rng, p, light);
+        props.chimneys.push(house.paint(c, rng, p, light));
     }
     for x in [33, 78, 153, 200, 232] {
         lamp(c, x, 112, 11, p, light);
@@ -538,16 +566,6 @@ fn town(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
     fence(c, 18, 121, 56, p);
     fence(c, 182, 120, 59, p);
     flowers(c, rng, &lane, p, &[0xd99893, 0xe6c27e, p.grass], 42);
-    for (anchor, facing) in [(66, 1), (132, -1), (193, 1)] {
-        let x = anchor + rng.range(-5, 6);
-        let coat = rng.pick(&[0xb56562, 0x5e6587, 0x76826e]);
-        c.ellipse(x, 114, 3, 1, p.edge);
-        c.rect(x - 1, 108, 3, 5, coat);
-        c.rect(x - 1, 105, 3, 3, 0xe0ad8c);
-        c.rect(x - 2, 105, 4, 1, p.shadow);
-        c.dot(x + facing, 113, p.shadow);
-        c.dot(x - facing, 114, p.shadow);
-    }
     broadleaf(c, rng, 17, 147, 43, p);
     broadleaf(c, rng, 244, 151, 39, p);
 }
@@ -598,6 +616,22 @@ fn forest(c: &mut Canvas, rng: &mut Random, p: Palette) {
         c.ellipse(x, y - 3, 2, 1, 0xb76556);
         c.dot(x - 1, y - 4, 0xe6cfab);
     }
+    // A little pool in the foreground, with shallows and stepping stones.
+    c.ellipse(199, 133, 35, 9, p.shadow);
+    c.ellipse(187, 133, 25, 6, mix(p.near, p.sky, 164));
+    c.ellipse(209, 132, 21, 7, mix(p.near, p.sky, 164));
+    c.ellipse(200, 133, 27, 6, mix(p.near, p.sky, 134));
+    c.rect(174, 133, 17, 1, mix(p.near, p.horizon, 105));
+    c.rect(207, 136, 15, 1, mix(p.near, p.horizon, 95));
+    for (x, y) in [(172, 128), (224, 129), (216, 139), (183, 140)] {
+        c.ellipse(x, y, 3, 1, p.middle);
+        c.pixel_rect(x * SCALE - 3, y * SCALE - 1, 6, 1, p.grass);
+    }
+    for (x, y) in [(170, 136), (175, 139), (217, 140), (226, 134)] {
+        c.line(x, y, x - 1, y - 4, p.shadow);
+        c.pixel_rect(x * SCALE - 3, (y - 5) * SCALE, 3, 4, p.edge);
+        c.pixel_rect(x * SCALE + 2, y * SCALE - 6, 1, 7, p.grass);
+    }
     let x = 112;
     c.rect(x, 95, 2, 9, p.shadow);
     c.rect(x - 5, 94, 12, 4, p.edge);
@@ -605,7 +639,7 @@ fn forest(c: &mut Canvas, rng: &mut Random, p: Palette) {
     c.rect(x - 2, 95, 6, 1, p.path);
 }
 
-fn meadow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
+fn meadow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light, props: &mut Props) {
     ridge(c, rng, 78, 20, 40, p.far);
     ridge(c, rng, 89, 19, 32, p.middle);
     ridge(c, rng, 92, 9, 37, p.near);
@@ -630,17 +664,26 @@ fn meadow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
     trail.paint(c, rng, p);
     broadleaf(c, rng, 51, 115, 41, p);
     broadleaf(c, rng, 33, 111, 22, p);
-    Cottage {
-        x: 165,
-        y: 101,
-        w: 26,
-        h: 15,
-        roof: 0xa76052,
-        wall: 0xe5c89b,
-        snow: false,
-    }
-    .paint(c, rng, p, light);
+    props.chimneys.push(
+        Cottage {
+            x: 165,
+            y: 101,
+            w: 26,
+            h: 15,
+            roof: 0xa76052,
+            wall: 0xe5c89b,
+            snow: false,
+        }
+        .paint(c, rng, p, light),
+    );
     fence(c, 183, 106, 45, p);
+    c.ellipse(88, 105, 7, 2, p.shadow);
+    c.line(81, 105, 86, 83, p.edge);
+    c.line(91, 105, 86, 83, p.shadow);
+    c.line(83, 98, 89, 98, p.edge);
+    c.line(84, 91, 88, 91, p.edge);
+    c.line(83, 103, 89, 98, p.edge);
+    c.line(84, 97, 88, 91, p.edge);
     flowers(
         c,
         rng,
@@ -649,14 +692,6 @@ fn meadow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
         &[p.grass, 0xf2cc82, 0xe693a1, 0xe9ddac],
         200,
     );
-    for (x, y) in [(175, 119), (205, 116), (185, 126)] {
-        c.ellipse(x + 1, y + 1, 5, 1, p.shadow);
-        c.ellipse(x, y - 2, 4, 2, mix(p.light, p.grass, 71));
-        c.rect(x - 3, y - 1, 1, 2, p.edge);
-        c.rect(x + 2, y - 1, 1, 2, p.edge);
-        c.rect(x + 3, y - 4, 3, 3, mix(p.edge, p.shadow, 122));
-        c.dot(x + 5, y - 3, p.light);
-    }
     for (x, y) in [(7, 140), (22, 143), (235, 141), (245, 139), (253, 146)] {
         c.line(x, y + 5, x - 2, y - 5, p.shadow);
         c.rect(x - 3, y - 6, 2, 4, p.path);
@@ -664,7 +699,7 @@ fn meadow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
     }
 }
 
-fn snow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
+fn snow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light, props: &mut Props) {
     ridge(c, rng, 80, 34, 34, p.far);
     ridge(c, rng, 88, 17, 27, p.middle);
     distant_pines(c, rng, 92, 22, p.near);
@@ -697,26 +732,30 @@ fn snow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
         let dx = rng.range(-4, 5);
         pine(c, rng, x + dx, y, size, p, true);
     }
-    Cottage {
-        x: 103,
-        y: 105,
-        w: 34,
-        h: 20,
-        roof: 0x9b5965,
-        wall: 0xe0b4a1,
-        snow: true,
-    }
-    .paint(c, rng, p, light);
-    Cottage {
-        x: 159,
-        y: 99,
-        w: 22,
-        h: 15,
-        roof: 0x6c627e,
-        wall: 0xcebab1,
-        snow: true,
-    }
-    .paint(c, rng, p, light);
+    props.chimneys.push(
+        Cottage {
+            x: 103,
+            y: 105,
+            w: 34,
+            h: 20,
+            roof: 0x9b5965,
+            wall: 0xe0b4a1,
+            snow: true,
+        }
+        .paint(c, rng, p, light),
+    );
+    props.chimneys.push(
+        Cottage {
+            x: 159,
+            y: 99,
+            w: 22,
+            h: 15,
+            roof: 0x6c627e,
+            wall: 0xcebab1,
+            snow: true,
+        }
+        .paint(c, rng, p, light),
+    );
     fence(c, 57, 114, 43, p);
     fence(c, 163, 113, 39, p);
     lamp(c, 145, 112, 12, p, light);
@@ -733,48 +772,4 @@ fn snow(c: &mut Canvas, rng: &mut Random, p: Palette, light: Light) {
     c.dot(195, 122, 0xc98169);
     c.dot(194, 126, p.shadow);
     c.line(191, 126, 188, 124, p.edge);
-}
-
-pub(super) fn weather(c: &mut Canvas, scene: Scene, light: Light, seed: u64, phase: u32) {
-    let mut rng = Random(seed ^ 0x6ee1492a37);
-    let p = palette(scene, light);
-    let tick = (phase % (WIDTH * HEIGHT) as u32) as i32;
-    let count = if scene == Scene::Snow { 100 } else { 28 };
-    for i in 0..count {
-        let x = (rng.range(0, WIDTH) + tick * (i % 3 + 1)) % WIDTH;
-        let y = rng.range(0, HEIGHT);
-        match scene {
-            Scene::Snow => {
-                let y = (y + tick * (i % 2 + 1)) % HEIGHT;
-                c.dot(
-                    x,
-                    y,
-                    if i % 4 == 0 {
-                        p.grass
-                    } else {
-                        mix(p.horizon, p.grass, 138)
-                    },
-                );
-                if i % 13 == 0 {
-                    c.dot(x + 1, y + 1, p.grass);
-                }
-            }
-            Scene::Town if y > 30 && y < 75 => {
-                c.dot(x, y, mix(p.cloud, p.light, 80));
-                c.rect(x - 2, y, 2, 1, mix(p.cloud, p.horizon, 104));
-            }
-            Scene::Forest | Scene::Meadow if y > 50 && y < 137 => {
-                let color = if light == Light::Night {
-                    0xd5be85
-                } else {
-                    mix(p.grass, p.light, 85)
-                };
-                c.dot(x, y, color);
-                if i % 5 == 0 {
-                    c.line(x - 3, y + 1, x - 1, y, color);
-                }
-            }
-            _ => {}
-        }
-    }
 }

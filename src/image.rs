@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn full_color_images_have_an_rgb_fallback() {
         let mut canvas = Canvas {
-            pixels: vec![0; 256 * 144],
+            pixels: vec![0; (crate::art::HEIGHT * WIDTH) as usize],
         };
         for (index, pixel) in canvas.pixels.iter_mut().take(257).enumerate() {
             *pixel = index as u32;
@@ -102,10 +102,10 @@ mod tests {
     #[test]
     fn png_keeps_correct_channel_order_and_uses_nearest_neighbor() {
         let mut canvas = Canvas {
-            pixels: vec![0; 256 * 144],
+            pixels: vec![0; (crate::art::HEIGHT * WIDTH) as usize],
         };
-        canvas.pixels[2 + 256] = 0x123456;
-        canvas.pixels[3 + 256] = 0xaabbcc;
+        canvas.pixels[2 + WIDTH as usize] = 0x123456;
+        canvas.pixels[3 + WIDTH as usize] = 0xaabbcc;
         let view = Viewport {
             x: 2,
             y: 1,
