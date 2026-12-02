@@ -33,11 +33,22 @@ pub(super) struct Site {
     pub at: Point,
     pub facing: Point,
     pub action: Action,
+    pub bed: usize,
 }
 
 impl Site {
     pub const fn new(at: Point, facing: Point, action: Action) -> Self {
-        Self { at, facing, action }
+        Self {
+            at,
+            facing,
+            action,
+            bed: 0,
+        }
+    }
+
+    pub const fn in_bed(mut self, bed: usize) -> Self {
+        self.bed = bed;
+        self
     }
 }
 
@@ -46,7 +57,25 @@ pub(super) struct Lane(pub &'static [Point], pub i32);
 /// A foreground surface covers a sprite only if the sprite is behind its footline.
 pub(super) struct Cover {
     pub outline: &'static [Point],
-    pub foot: i32,
+    foot: (Point, Point),
+}
+
+impl Cover {
+    pub const fn level(outline: &'static [Point], y: i32) -> Self {
+        Self::slope(outline, (0, y), (1, y))
+    }
+
+    pub const fn slope(outline: &'static [Point], left: Point, right: Point) -> Self {
+        Self {
+            outline,
+            foot: (left, right),
+        }
+    }
+
+    pub fn depth(&self, x: i32) -> i32 {
+        let ((left, start), (right, end)) = self.foot;
+        start + (end - start) * (x.clamp(left, right) - left) / (right - left)
+    }
 }
 
 pub(super) struct Place {
@@ -54,6 +83,7 @@ pub(super) struct Place {
     pub ice: &'static [Point],
     pub water: &'static [&'static [Point]],
     pub cover: &'static [Cover],
+    pub solid: &'static [&'static [Point]],
     pub homes: [Point; CAST],
     pub sites: &'static [Site],
     pub windows: &'static [Point],
@@ -94,10 +124,22 @@ impl Nav {
         let mut walk = vec![false; COUNT];
         for (i, tile) in walk.iter_mut().enumerate() {
             let at = tile_point(i);
-            *tile = inside(at, place.ice)
+            let open = inside(at, place.ice)
                 || place.lanes.iter().any(|lane| {
                     lane.0.windows(2).any(|pair| {
                         distance_to_segment(at, pair[0], pair[1]) <= (lane.1 * lane.1) as f32
+                    })
+                });
+            // Leave room for both feet even at a cell corner.
+            *tile = open
+                && [-3, 0, 3].into_iter().all(|dx| {
+                    [-3, 0, 3].into_iter().all(|dy| {
+                        let near = (at.0 + dx, at.1 + dy);
+                        !place
+                            .solid
+                            .iter()
+                            .chain(place.water)
+                            .any(|shape| inside(near, shape))
                     })
                 });
         }
@@ -255,6 +297,21 @@ fn distance_to_segment((x, y): Point, (ax, ay): Point, (bx, by): Point) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_routes_keep_feet_off_visible_obstacles() {
+        for (scene, floor, obstacle) in [
+            (Scene::Town, (176, 202), (176, 226)),
+            (Scene::Forest, (307, 190), (305, 168)),
+            (Scene::Meadow, (350, 195), (357, 216)),
+            (Scene::Snow, (176, 224), (152, 225)),
+            (Scene::Snow, (381, 252), (357, 254)),
+        ] {
+            let nav = Nav::new(place(scene));
+            assert!(nav.contains(floor), "{scene:?}: {floor:?}");
+            assert!(!nav.contains(obstacle), "{scene:?}: {obstacle:?}");
+        }
+    }
 
     #[test]
     fn every_destination_connects_to_each_home() {

@@ -3,6 +3,7 @@ mod clock;
 mod layouts;
 mod life;
 mod people;
+mod surfaces;
 mod world;
 
 pub const WIDTH: i32 = 640;
@@ -195,7 +196,7 @@ impl Canvas {
     }
 }
 
-/// Reuses the two image buffers and redraws the preset only when its lighting changes.
+/// Reuses the image buffers and caches the lit scenery between frames.
 pub struct Animation {
     key: Option<(Scene, Light)>,
     background: Canvas,
@@ -244,6 +245,25 @@ impl Animation {
         let life = self
             .life
             .sample(settings.scene, light, settings.weather, seconds);
+        surfaces::paint(
+            &mut self.frame,
+            &self.view,
+            settings.scene,
+            light,
+            &life,
+            seconds,
+        );
+        if settings.scene == Scene::Snow {
+            let (marks, time) = self.life.prints(seconds, settings.weather);
+            surfaces::tracks(
+                &mut self.frame,
+                &self.view,
+                light,
+                marks,
+                time,
+                settings.weather,
+            );
+        }
         self.view.atmosphere(
             &mut self.frame,
             settings.scene,
@@ -254,13 +274,15 @@ impl Animation {
         );
         people::draw(
             &mut self.frame,
-            &self.background,
             &self.view,
             light,
             &life.people,
             seconds,
             settings.scene == Scene::Snow,
         );
+        if settings.weather {
+            backdrop::weather_particles(&mut self.frame, settings.scene, light, seconds);
+        }
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);
         }

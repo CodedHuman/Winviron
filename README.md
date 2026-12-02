@@ -2,22 +2,20 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron brings four animated, angled top-down pixel-art places to your Windows desktop. Each has a fixed geography, with walkable ground, water, foreground silhouettes, and places residents can use.
+Winviron brings four animated, angled top-down pixel-art places to your Windows desktop. Each preset has its own terrain, with walkable surfaces, solid obstacles, and foreground objects that can hide passing residents.
 
-In Lantern Town, people fetch goods and replenish stalls as shoppers browse. In Fernwood, they fish, bring wood to camp, or watch the falls. At Bramble Meadow they water, harvest, and carry produce back to the farm. At Snowfall Hollow, they take different routes onto the ice, warm up by the fire, or stop to chat. The simulation picks jobs using the conditions, available destinations, and what each resident was just doing. Water, weather, smoke, and fire move independently.
+Weather, available supplies, and nearby residents influence what people do. Their actions leave visible changes in the world, from an empty market tray to a line of skate marks that fades in falling snow.
 
-![Lantern Town at dusk with amber lights, canal reflections, and the optional clock](docs/lantern-town.webp)
-
-[View the still image](docs/lantern-town.png)
+![Live previews of the market, forest campsite, working farm, and skating pond](docs/living-scenes.webp)
 
 ## Scenes
 
 | Scene | What you’ll find |
 | --- | --- |
-| **Lantern Town** | A hillside market, garden gate, and stone bridge over a running stream. |
-| **Fernwood Trail** | A woodland campsite, waterfall, and fishing dock. |
-| **Bramble Meadow** | An orchard, creekside mill, and planted terraces. |
-| **Snowfall Hollow** | An alpine lodge and a trail between the skating pond and campfire. |
+| **[Lantern Town](docs/lantern-town.png)** | Shoppers carry groceries home, traders refill the market trays, and the awnings move in the breeze. |
+| **[Fernwood Trail](docs/fernwood-trail.png)** | Fish drift under the reflections, casts send ripples across the pond, and firewood keeps the campfire going. |
+| **[Bramble Meadow](docs/bramble-meadow.png)** | The creek turns the waterwheel while farmers water and harvest plants on the terraces. |
+| **[Snowfall Hollow](docs/snowfall-hollow.png)** | Skaters make laps on the ice, visitors gather around the fire, and fresh snow covers boot prints. |
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">

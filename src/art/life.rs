@@ -13,6 +13,7 @@ const END: usize = SHIFT * HZ;
 pub(super) enum Parcel {
     Empty,
     Produce,
+    Groceries,
     Timber,
     Fish,
 }
@@ -44,6 +45,22 @@ impl Pose {
 pub(super) struct Frame {
     pub people: [Pose; CAST],
     pub fuel: u8,
+    pub stock: u8,
+    pub beds: [Bed; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Bed {
+    pub crop: u8,
+    pub damp_until: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Print {
+    pub at: Point,
+    pub heading: Point,
+    pub time: f64,
+    pub skate: bool,
 }
 
 struct Resident {
@@ -56,20 +73,22 @@ struct Resident {
     fatigue: u32,
     blocked: usize,
     choices: u32,
+    skating: bool,
 }
 
 impl Resident {
-    fn new(home: Point, id: usize) -> Self {
+    fn new(home: Point, id: usize, start: usize) -> Self {
         Self {
             pose: Pose::home(home),
             path: Vec::new(),
             next: 0,
             target: None,
             recent: [None; 2],
-            ready: id * 10 + 2,
+            ready: start + id * 10 + 2,
             fatigue: 0,
             blocked: 0,
             choices: 0,
+            skating: false,
         }
     }
 
@@ -87,9 +106,32 @@ impl Resident {
 pub(super) struct Life {
     key: Option<(Scene, Light, bool, i32)>,
     frames: Vec<Frame>,
+    prints: Vec<Print>,
+    next: Option<Continuation>,
+}
+
+struct Continuation {
+    actors: [Resident; CAST],
+    supplies: Supplies,
+}
+
+struct Supplies {
+    fuel: u8,
+    stock: u8,
+    beds: [Bed; 2],
 }
 
 impl Life {
+    pub fn prints(&self, seconds: f64, snowing: bool) -> (&[Print], f64) {
+        let duration = if snowing { 14.0 } else { 30.0 };
+        let time = seconds;
+        let first = self
+            .prints
+            .partition_point(|mark| mark.time < time - duration);
+        let last = self.prints.partition_point(|mark| mark.time <= time);
+        (&self.prints[first..last], time)
+    }
+
     pub fn sample(&mut self, scene: Scene, light: Light, weather: bool, seconds: f64) -> Frame {
         let time = if seconds.is_finite() {
             seconds.max(0.0)
@@ -99,8 +141,8 @@ impl Life {
         let cycle = (time / SHIFT as f64) as i32;
         let key = (scene, light, weather, cycle);
         if self.key != Some(key) {
-            self.key = Some(key);
             self.replan(scene, light, weather, cycle);
+            self.key = Some(key);
         }
         let frame = time.rem_euclid(SHIFT as f64) * HZ as f64;
         let i = frame as usize;
@@ -113,19 +155,52 @@ impl Life {
                 let to = b.people[id].at;
                 Pose {
                     at: (at.0 + (to.0 - at.0) * f, at.1 + (to.1 - at.1) * f),
-                    stride: a.people[id].stride + (b.people[id].stride - a.people[id].stride) * f,
+                    stride: if b.people[id].visible {
+                        a.people[id].stride + (b.people[id].stride - a.people[id].stride) * f
+                    } else {
+                        a.people[id].stride
+                    },
                     ..a.people[id]
                 }
             }),
-            fuel: a.fuel,
+            beds: a.beds.map(|mut bed| {
+                bed.damp_until = (bed.damp_until - time).max(0.0);
+                bed
+            }),
+            ..a
         }
     }
 
     fn replan(&mut self, scene: Scene, light: Light, weather: bool, cycle: i32) {
         let place = world::place(scene);
         let nav = Nav::new(place);
-        let mut actors: [Resident; CAST] =
-            std::array::from_fn(|id| Resident::new(place.homes[id], id));
+        let start = (cycle as usize)
+            .saturating_mul(END)
+            .min(usize::MAX - END * 2);
+        let adjacent = self.key.is_some_and(|key| {
+            (key.0, key.1, key.2, key.3.saturating_add(1)) == (scene, light, weather, cycle)
+        });
+        let saved = self.next.take().filter(|_| adjacent);
+        let Continuation {
+            mut actors,
+            supplies,
+        } = saved.unwrap_or_else(|| Continuation {
+            actors: std::array::from_fn(|id| Resident::new(place.homes[id], id, start)),
+            supplies: Supplies {
+                fuel: u8::from(scene == Scene::Snow) * 2,
+                stock: (grain(cycle, 52) % 3 + 1) as u8,
+                beds: [
+                    Bed {
+                        crop: 5,
+                        damp_until: 0.0,
+                    },
+                    Bed {
+                        crop: 4,
+                        damp_until: 0.0,
+                    },
+                ],
+            },
+        });
         let mut errands = Errands {
             place,
             nav: &nav,
@@ -133,26 +208,28 @@ impl Life {
             light,
             weather,
             cycle,
-            tick: 0,
-            fuel: 0,
-            stock: (grain(cycle, 52) % 3 + 1) as u8,
+            tick: start,
+            supplies,
         };
         self.frames.clear();
+        if adjacent {
+            let oldest = start as f64 / HZ as f64 - 30.0;
+            self.prints.retain(|mark| mark.time >= oldest);
+        } else {
+            self.prints.clear();
+        }
         self.frames.reserve(END + 1);
-        for tick in 0..=END {
+        for tick in start..=start + END {
             self.frames.push(Frame {
                 people: std::array::from_fn(|id| actors[id].pose),
-                fuel: errands.fuel,
+                fuel: errands.supplies.fuel,
+                stock: errands.supplies.stock,
+                beds: errands.supplies.beds,
             });
-            errands.tick = tick;
-            if tick == END - 55 * HZ {
-                for actor in &mut actors {
-                    actor.path.clear();
-                    actor.next = 0;
-                    actor.ready = tick;
-                    actor.target = None;
-                }
+            if tick == start + END {
+                break;
             }
+            errands.tick = tick;
             for turn in 0..CAST {
                 let id = (turn + (tick / HZ) % CAST) % CAST;
                 let rest =
@@ -160,10 +237,41 @@ impl Life {
                 let busy: [Option<usize>; CAST] = std::array::from_fn(|i| actors[i].target);
                 let actor = &mut actors[id];
                 if tick >= actor.ready && actor.next == actor.path.len() {
-                    errands.choose(id, actor, &busy);
+                    let entry_clear = actor.pose.visible
+                        || rest
+                            .iter()
+                            .flatten()
+                            .all(|&near| distance(actor.pose.at, near) >= 8.0);
+                    if entry_clear {
+                        errands.finish(actor);
+                        errands.choose(id, actor, &busy);
+                    }
                 }
                 if actor.next < actor.path.len() {
+                    let stride = actor.pose.stride;
                     errands.step(id, actor, &rest);
+                    if scene == Scene::Snow
+                        && actor.pose.visible
+                        && (stride / 5.0) as i32 != (actor.pose.stride / 5.0) as i32
+                    {
+                        let heading = actor.pose.facing;
+                        let length = heading.0.hypot(heading.1).max(0.01);
+                        let skate = world::inside(point(actor.pose.at), place.ice);
+                        let side = if (actor.pose.stride / 5.0) as i32 % 2 == 0 {
+                            -1.5
+                        } else {
+                            1.5
+                        };
+                        self.prints.push(Print {
+                            at: point((
+                                actor.pose.at.0 - side * heading.1 / length,
+                                actor.pose.at.1 + side * heading.0 / length,
+                            )),
+                            heading: point((heading.0 * 2.0 / length, heading.1 * 2.0 / length)),
+                            time: tick as f64 / HZ as f64,
+                            skate,
+                        });
+                    }
                 } else if actor.pose.action == Action::Chat
                     && let Some(other) = rest
                         .iter()
@@ -174,21 +282,22 @@ impl Life {
                     actor.pose.facing = delta(actor.pose.at, other);
                 }
             }
-            if tick % (HZ * 20) == 0 {
-                errands.fuel = errands.fuel.saturating_sub(1);
+            if scene == Scene::Meadow && tick.is_multiple_of(32 * HZ) && tick > 0 {
+                for bed in &mut errands.supplies.beds {
+                    if bed.damp_until > tick as f64 / HZ as f64 {
+                        bed.crop = (bed.crop + 1).min(5);
+                    }
+                }
+            }
+            if tick > 0 && tick.is_multiple_of(HZ * 14) {
+                errands.supplies.fuel = errands.supplies.fuel.saturating_sub(1);
             }
         }
 
-        // Start and end between shifts with the residents indoors.
-        debug_assert!(
-            actors.iter().zip(place.homes).all(|(actor, home)| {
-                !actor.pose.visible && distance(actor.pose.at, pos(home)) < 0.1
-            }),
-            "{scene:?} {light:?} {cycle}: {:?}",
-            actors
-                .each_ref()
-                .map(|actor| (actor.pose.at, actor.pose.action, actor.pose.visible))
-        );
+        self.next = Some(Continuation {
+            actors,
+            supplies: errands.supplies,
+        });
     }
 }
 
@@ -200,22 +309,21 @@ struct Errands<'a> {
     weather: bool,
     cycle: i32,
     tick: usize,
-    fuel: u8,
-    stock: u8,
+    supplies: Supplies,
 }
 
 impl Errands<'_> {
     fn choose(&self, id: usize, actor: &mut Resident, busy: &[Option<usize>; CAST]) {
         let here = point(actor.pose.at);
         let home = self.place.homes[id];
-        if self.tick >= END - 55 * HZ {
-            if here == home {
-                actor.pose = Pose::home(home);
-                actor.target = None;
-                actor.ready = END + 1;
-            } else if let Some(path) = self.nav.route(here, home) {
-                actor.go(path, None);
-            }
+        let night = self.light == Light::Night;
+        let due_home = actor.pose.parcel == Parcel::Groceries
+            || actor.pose.parcel == Parcel::Empty && actor.fatigue >= if night { 72 } else { 104 };
+        if actor.pose.visible
+            && due_home
+            && let Some(path) = self.nav.route(here, home)
+        {
+            actor.go(path, None);
             return;
         }
         let random = grain(
@@ -223,8 +331,6 @@ impl Errands<'_> {
             actor.choices as i32,
         );
         actor.choices = actor.choices.wrapping_add(1);
-        let social =
-            self.tick > 43 * HZ && self.tick < 103 * HZ && !grain(self.cycle, 71).is_multiple_of(4);
         let mut picks = Vec::with_capacity(self.place.sites.len());
         for (i, site) in self.place.sites.iter().enumerate() {
             if busy
@@ -235,7 +341,16 @@ impl Errands<'_> {
             {
                 continue;
             }
-            let score = self.value(site.action, actor, id, social);
+            let companion = site.action == Action::Chat
+                && busy.iter().enumerate().any(|(other, slot)| {
+                    other != id
+                        && slot.is_some_and(|other| {
+                            let destination = self.place.sites[other];
+                            destination.action == Action::Chat
+                                && distance(pos(destination.at), pos(site.at)) < 30.0
+                        })
+                });
+            let score = self.value(site, actor, id, companion);
             if score <= 0 {
                 continue;
             }
@@ -256,8 +371,10 @@ impl Errands<'_> {
         actor.pose.action = Action::Rest;
     }
 
-    fn value(&self, action: Action, actor: &Resident, id: usize, social: bool) -> i32 {
+    fn value(&self, site: &world::Site, actor: &Resident, id: usize, companion: bool) -> i32 {
         use Action::*;
+        let action = site.action;
+        let bed = self.supplies.beds[site.bed];
         match (actor.pose.parcel, action) {
             (Parcel::Produce, Stock) | (Parcel::Timber | Parcel::Fish, Warm) => return 200,
             (Parcel::Empty, Stock) => return 0,
@@ -269,22 +386,25 @@ impl Errands<'_> {
         match action {
             Rest => 18 + (actor.fatigue / 2).min(28) as i32,
             Chat => {
-                if social {
-                    64
+                if companion {
+                    68
                 } else {
-                    26
+                    27
                 }
             }
-            Collect => 35 + i32::from(id == 0) * 26 + i32::from(self.stock <= 1) * 38,
-            Browse if self.stock > 0 => 36 + i32::from(id == 2) * 13,
-            Water | Harvest if !night => 29 + i32::from(id <= 1) * 23,
-            Fish if !night => 44 + i32::from(id == 0) * 21,
-            Gather => 21 + i32::from(id == 1) * 26 + i32::from(self.fuel == 0) * 18,
-            Warm if self.fuel > 0 || snow || night => {
-                27 + i32::from(snow || night) * 34 + i32::from(social) * 15
+            Collect => 35 + i32::from(id == 0) * 26 + i32::from(self.supplies.stock <= 1) * 38,
+            Browse if self.supplies.stock > 0 && actor.pose.parcel == Parcel::Empty => {
+                36 + i32::from(id == 2) * 13
             }
+            Water if !night && bed.damp_until <= self.tick as f64 / HZ as f64 => {
+                40 + i32::from(id == 1) * 24
+            }
+            Harvest if !night && bed.crop != 0 => 38 + i32::from(id <= 1) * 24,
+            Fish if !night => 44 + i32::from(id == 0) * 21,
+            Gather => 21 + i32::from(id == 1) * 26 + i32::from(self.supplies.fuel == 0) * 18,
+            Warm if self.supplies.fuel > 0 => 27 + i32::from(snow || night) * 34,
             Skate => 38 + i32::from(id >= 2) * 21 - i32::from(snow) * 11,
-            Watch => 38 + i32::from(social) * 13,
+            Watch => 38,
             _ => 0,
         }
     }
@@ -295,7 +415,7 @@ impl Errands<'_> {
         let (dx, dy) = delta(at, target);
         let gap = dx.hypot(dy);
         let on_ice = world::inside(point(at), self.place.ice);
-        let returning = self.tick >= END - 55 * HZ;
+        let returning = actor.target.is_none();
         let pace = if on_ice {
             25.0
         } else if returning {
@@ -352,8 +472,9 @@ impl Errands<'_> {
                 }
                 actor.path.clear();
                 actor.next = 0;
-                actor.ready = self.tick + if returning { 1 } else { HZ };
+                actor.ready = self.tick + HZ;
                 actor.target = None;
+                actor.skating = false;
                 actor.pose.action = Action::Rest;
             }
         }
@@ -362,44 +483,57 @@ impl Errands<'_> {
     fn arrive(&mut self, actor: &mut Resident) {
         let Some(i) = actor.target else {
             actor.pose = Pose::home(point(actor.pose.at));
-            actor.ready = END + 1;
+            actor.ready = self.tick + HZ * (8 + actor.choices as usize % 9);
+            actor.fatigue = 0;
             return;
         };
         let site = self.place.sites[i];
         actor.pose.action = site.action;
         actor.pose.facing = delta(pos(site.at), pos(site.facing));
         actor.recent = [Some(i), actor.recent[0]];
-        let previous = actor.pose.parcel;
-        let seconds = match site.action {
-            Action::Harvest | Action::Collect => {
-                actor.pose.parcel = Parcel::Produce;
-                6
-            }
-            Action::Gather => {
-                actor.pose.parcel = Parcel::Timber;
-                4
-            }
-            Action::Stock => {
-                self.stock = (self.stock + 2).min(5);
-                actor.pose.parcel = Parcel::Empty;
-                5
-            }
-            Action::Browse => {
-                self.stock = self.stock.saturating_sub(1);
-                5
-            }
-            Action::Warm => {
-                actor.pose.parcel = Parcel::Empty;
-                9
-            }
-            Action::Fish => {
-                if grain(self.cycle, self.tick as i32) % 5 < 3 {
-                    actor.pose.parcel = Parcel::Fish;
+        if site.action == Action::Skate && !actor.skating {
+            actor.skating = true;
+            let at = point(actor.pose.at);
+            let phase = (f64::from(at.1 - 197) / 38.0).atan2(f64::from(at.0 - 448) / 66.0);
+            let direction = if actor.choices.is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            let radius = if actor.choices.is_multiple_of(3) {
+                0.75
+            } else {
+                1.0
+            };
+            let mut from = at;
+            let mut lap = Vec::with_capacity(19);
+            for step in 0..=18 {
+                let angle = phase + direction * f64::from(step) * std::f64::consts::TAU / 18.0;
+                let next = (
+                    448 + (angle.cos() * 66.0 * radius) as i32,
+                    197 + (angle.sin() * 66.0 * 0.57 * radius) as i32,
+                );
+                if self.nav.clear(from, next) {
+                    lap.push(next);
+                    from = next;
                 }
-                10
             }
+            if !lap.is_empty() {
+                actor.go(lap, Some(i));
+                actor.pose.action = Action::Skate;
+                return;
+            }
+        }
+        actor.skating = false;
+        let seconds = match site.action {
+            Action::Harvest | Action::Collect => 6,
+            Action::Gather => 4,
+            Action::Stock | Action::Browse => 5,
+            Action::Fish => 12,
+            Action::Warm => 10,
             Action::Chat | Action::Watch => 8,
             Action::Water => 7,
+            Action::Skate => 1,
             _ => 5,
         };
         actor.fatigue = if matches!(site.action, Action::Rest | Action::Warm) {
@@ -408,8 +542,38 @@ impl Errands<'_> {
             actor.fatigue + 10
         };
         actor.ready = self.tick + HZ * seconds + (actor.choices as usize % HZ);
-        if previous == Parcel::Timber && site.action == Action::Warm {
-            self.fuel = 4;
+    }
+
+    fn finish(&mut self, actor: &mut Resident) {
+        let Some(i) = actor.target.take() else { return };
+        let site = self.place.sites[i];
+        match site.action {
+            Action::Harvest if self.supplies.beds[site.bed].crop > 0 => {
+                self.supplies.beds[site.bed].crop =
+                    self.supplies.beds[site.bed].crop.saturating_sub(2);
+                actor.pose.parcel = Parcel::Produce;
+            }
+            Action::Collect => actor.pose.parcel = Parcel::Produce,
+            Action::Gather => actor.pose.parcel = Parcel::Timber,
+            Action::Stock => {
+                self.supplies.stock = (self.supplies.stock + 2).min(5);
+                actor.pose.parcel = Parcel::Empty;
+            }
+            Action::Browse if self.supplies.stock > 0 => {
+                self.supplies.stock -= 1;
+                actor.pose.parcel = Parcel::Groceries;
+            }
+            Action::Fish => actor.pose.parcel = Parcel::Fish,
+            Action::Warm => {
+                if actor.pose.parcel == Parcel::Timber {
+                    self.supplies.fuel = 4;
+                }
+                actor.pose.parcel = Parcel::Empty;
+            }
+            Action::Water => {
+                self.supplies.beds[site.bed].damp_until = self.tick as f64 / HZ as f64 + 36.0
+            }
+            _ => {}
         }
     }
 }
@@ -430,6 +594,65 @@ fn distance(a: Position, b: Position) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn residents_and_supplies_continue_across_cached_intervals() {
+        for scene in Scene::ALL {
+            let mut life = Life::default();
+            let boundary = SHIFT as f64;
+            life.sample(scene, Light::Day, true, boundary - 0.01);
+            let before = life.frames[END];
+            let after = life.sample(scene, Light::Day, true, boundary);
+            assert_eq!(after.stock, before.stock);
+            assert_eq!(after.fuel, before.fuel);
+            for (a, b) in before.people.into_iter().zip(after.people) {
+                assert_eq!(a.at, b.at);
+                assert_eq!(a.visible, b.visible);
+                assert_eq!(a.parcel, b.parcel);
+            }
+            assert_eq!(
+                before.beds.map(|bed| bed.crop),
+                after.beds.map(|bed| bed.crop)
+            );
+        }
+    }
+
+    #[test]
+    fn residents_change_scene_surfaces() {
+        let mut life = Life::default();
+        for scene in Scene::ALL {
+            life.replan(scene, Light::Day, true, 0);
+            let changed = match scene {
+                Scene::Town => {
+                    life.frames
+                        .windows(2)
+                        .any(|pair| pair[0].stock > pair[1].stock)
+                        && life
+                            .frames
+                            .windows(2)
+                            .any(|pair| pair[0].stock < pair[1].stock)
+                }
+                Scene::Forest => life
+                    .frames
+                    .windows(2)
+                    .any(|pair| pair[0].fuel < pair[1].fuel),
+                Scene::Meadow => {
+                    life.frames
+                        .iter()
+                        .any(|frame| frame.beds.iter().any(|bed| bed.damp_until > 0.0))
+                        && life
+                            .frames
+                            .iter()
+                            .any(|frame| frame.beds[0].crop < 5 || frame.beds[1].crop < 4)
+                }
+                Scene::Snow => {
+                    life.prints.iter().any(|mark| mark.skate)
+                        && life.prints.iter().any(|mark| !mark.skate)
+                }
+            };
+            assert!(changed, "{scene:?} has no visible state change");
+        }
+    }
 
     #[test]
     fn residents_stay_on_the_map_and_run_scene_specific_errands() {

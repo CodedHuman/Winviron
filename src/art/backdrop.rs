@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use super::life::Frame;
 use super::{
-    Canvas, Color, HEIGHT, Light, Scene, WIDTH, grain,
+    Canvas, Color, HEIGHT, Light, Scene, WIDTH, grain, mix,
     world::{self, Point},
 };
 
@@ -15,10 +15,16 @@ const NO_COVER: u16 = 0;
 
 #[derive(Default)]
 pub(super) struct View {
-    pub base: Vec<Color>,
+    base: Vec<Color>,
     depth: Vec<u16>,
     water: Vec<bool>,
     glints: Vec<Point>,
+    branches: Vec<Branch>,
+}
+
+struct Branch {
+    phase: f64,
+    pixels: Vec<(usize, u32)>,
 }
 
 impl View {
@@ -46,6 +52,25 @@ impl View {
 
         self.base.clear();
         self.base.extend(colors);
+        // Soften isolated high-contrast speckles while retaining shaped
+        // clusters and edges.
+        let original = self.base.clone();
+        let stride = WIDTH as usize;
+        for y in 1..HEIGHT - 1 {
+            for x in 1..WIDTH - 1 {
+                let i = (y * WIDTH + x) as usize;
+                let [north, west, east, south] =
+                    [i - stride, i - 1, i + 1, i + stride].map(|j| original[j]);
+                let around = mix(mix(north, south, 128), mix(west, east, 128), 128);
+                let compatible = [north, west, east, south]
+                    .into_iter()
+                    .filter(|&color| distance(color, around) < 34)
+                    .count();
+                if compatible >= 3 && distance(original[i], around) > 74 {
+                    self.base[i] = mix(original[i], around, 109);
+                }
+            }
+        }
         self.depth.clear();
         self.depth.resize(PIXELS, NO_COVER);
         self.water.clear();
@@ -73,7 +98,7 @@ impl View {
                 for x in left..=right {
                     if world::inside((x, y), cutout.outline) {
                         let i = pixel((x, y)).expect("cutout within scene");
-                        self.depth[i] = self.depth[i].max(cutout.foot as u16);
+                        self.depth[i] = self.depth[i].max(cutout.depth(x) as u16);
                     }
                 }
             }
@@ -95,6 +120,7 @@ impl View {
                 window(background, &self.base, at, light);
             }
         }
+        self.prepare_branches(scene);
     }
 
     pub fn occludes(&self, at: Point, foot: i32) -> bool {
@@ -103,6 +129,10 @@ impl View {
 
     pub fn is_water(&self, at: Point) -> bool {
         pixel(at).is_some_and(|i| self.water[i])
+    }
+
+    pub fn source(&self, i: usize) -> Color {
+        self.base[i]
     }
 
     pub fn illuminance(&self, at: Point) -> u32 {
@@ -122,6 +152,7 @@ impl View {
         weather: bool,
     ) {
         let place = world::place(scene);
+        self.wind(c, light, t, weather);
         for &(x, y) in &self.glints {
             let seed = grain(x, y);
             let phase =
@@ -147,6 +178,7 @@ impl View {
             }
         }
         for &(head, foot, width) in place.cascades {
+            self.cascade(c, head, foot, width, light, t);
             for particle in 0..24 {
                 let seed = grain(head.0 + particle, head.1);
                 let phase = (t * (0.89 + f64::from(seed % 9) * 0.05)
@@ -168,12 +200,93 @@ impl View {
             smoke(c, at, light, t);
         }
         if let Some(at) = place.fire
-            && (light != Light::Day || scene == Scene::Snow || life.fuel != 0)
+            && life.fuel > 0
         {
             fire(c, at, light, life.fuel, t);
         }
-        if weather {
-            weather_particles(c, scene, light, t);
+    }
+
+    fn prepare_branches(&mut self, scene: Scene) {
+        let crowns: &[(Point, i32, i32)] = match scene {
+            Scene::Town => &[
+                ((92, 20), 38, 13),
+                ((328, 263), 29, 13),
+                ((612, 315), 21, 15),
+            ],
+            Scene::Forest => &[
+                ((55, 29), 39, 20),
+                ((237, 315), 39, 22),
+                ((524, 64), 19, 12),
+            ],
+            Scene::Meadow => &[
+                ((219, 56), 28, 19),
+                ((388, 63), 26, 16),
+                ((518, 294), 35, 14),
+            ],
+            Scene::Snow => &[
+                ((222, 79), 20, 11),
+                ((261, 203), 21, 12),
+                ((551, 283), 15, 10),
+            ],
+        };
+        self.branches.clear();
+        for &((x, y), w, h) in crowns {
+            let mut pixels = Vec::new();
+            for dy in -h..=h {
+                for dx in -w..=w {
+                    let falloff = 1.0
+                        - (f64::from(dx) / f64::from(w)).powi(2)
+                        - (f64::from(dy) / f64::from(h)).powi(2);
+                    let Some(i) = pixel((x + dx, y + dy)) else {
+                        continue;
+                    };
+                    let (r, g, b) = rgb(self.base[i]);
+                    let catches_light = if scene == Scene::Snow {
+                        r + g + b > 320 && r < b + 50
+                    } else {
+                        g > b + 16 && r + g > b * 2 + 66
+                    };
+                    if falloff > 0.0 && catches_light {
+                        pixels.push((i, (falloff * 135.0) as u32));
+                    }
+                }
+            }
+            self.branches.push(Branch {
+                phase: f64::from(grain(x, y) % 37) * 0.26,
+                pixels,
+            });
+        }
+    }
+
+    fn wind(&self, c: &mut Canvas, light: Light, t: f64, weather: bool) {
+        let gust = (t * 0.37).sin() * 0.35 + (t * 0.16 + 1.2).sin() * 0.65;
+        for branch in &self.branches {
+            let sway = (t * 1.75 + branch.phase).sin() * 0.6 + gust * 0.4;
+            let amount = (sway.abs() * if weather { 256.0 } else { 86.0 }) as u32;
+            let delta = if sway > 0.0 { 1 } else { -1 };
+            for &(i, strength) in &branch.pixels {
+                let color = lit(self.base[i.saturating_add_signed(delta)], light);
+                c.pixels[i] = mix(c.pixels[i], color, amount * strength / 256);
+            }
+        }
+    }
+
+    fn cascade(&self, c: &mut Canvas, head: Point, foot: Point, width: i32, light: Light, t: f64) {
+        let spread = width / 2;
+        for y in head.1..foot.1 {
+            let x = head.0 + (foot.0 - head.0) * (y - head.1) / (foot.1 - head.1);
+            for dx in -spread..=spread {
+                let at = (x + dx, y);
+                let i = pixel(at).unwrap();
+                let (r, g, b) = rgb(self.base[i]);
+                if b < 60 || b + 6 < r || g + 6 < r {
+                    continue;
+                }
+                let flow = (f64::from(y) * 0.67 - t * 14.0 + f64::from(dx) * 0.8).sin();
+                let intensity = (flow.abs() * 54.0) as u32;
+                let wet = if flow > 0.0 { 0xdceee6 } else { 0x3e7d87 };
+                c.blend(at, lit(wet, light), intensity);
+            }
         }
     }
 }
@@ -184,6 +297,12 @@ pub(super) fn pixel((x, y): Point) -> Option<usize> {
 
 fn rgb(color: Color) -> (u32, u32, u32) {
     ((color >> 16) & 255, (color >> 8) & 255, color & 255)
+}
+
+fn distance(a: Color, other: Color) -> u32 {
+    let (r, g, b) = rgb(a);
+    let (u, v, w) = rgb(other);
+    r.abs_diff(u) + g.abs_diff(v) + b.abs_diff(w)
 }
 
 pub(super) fn lit(color: Color, light: Light) -> Color {
@@ -257,10 +376,14 @@ fn fire(c: &mut Canvas, (x, y): Point, light: Light, fuel: u8, t: f64) {
         }
     }
     let tip = y - (7 + pulse + i32::from(fuel / 2));
-    c.raster_rect(x - 3, y - 4, 7, 4, 0xb75430);
-    c.raster_rect(x - 2, tip + 2, 5, y - tip - 2, 0xf18a45);
-    c.raster_rect(x, tip, 2, y - tip - 2, 0xffce70);
-    c.raster_rect(x - 1, y - 4, 3, 3, 0xffe5a1);
+    let bend = (t * 7.8).sin().round() as i32;
+    c.raster_rect(x - 3, y - 2, 7, 2, 0xb75430);
+    c.raster_rect(x - 2, y - 5, 5, 4, 0xf18a45);
+    c.raster_rect(x + bend - 1, tip + 1, 3, y - tip - 3, 0xf18a45);
+    c.raster_rect(x + bend, tip, 1, y - tip - 3, 0xffc469);
+    c.raster_rect(x - 3 + bend, y - 5 - pulse.max(0), 1, 3, 0xe1743d);
+    c.raster_rect(x - 1, y - 4, 3, 3, 0xffdf96);
+    c.blend((x + 2, y - 2), 0xffb553, 160);
     for i in 0..5 {
         let age = (t * 12.0 + f64::from(i * 7)).rem_euclid(26.0);
         let dx = ((t * 1.7 + f64::from(i)).sin() * age / 4.0) as i32;
@@ -272,8 +395,26 @@ fn fire(c: &mut Canvas, (x, y): Point, light: Light, fuel: u8, t: f64) {
     }
 }
 
-fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f64) {
+pub(super) fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f64) {
     let snow = scene == Scene::Snow;
+    if snow {
+        for (id, &(x, y)) in [(220, 90), (271, 212), (568, 282)].iter().enumerate() {
+            let age = (t + 5.3 * id as f64).rem_euclid(19.0 + 4.0 * id as f64);
+            if age >= 1.3 {
+                continue;
+            }
+            for i in 0..29 {
+                let seed = grain(i, x);
+                let dx = (seed % 21) as i32 - 10 + (age * (3.0 + f64::from(seed % 4))) as i32;
+                let dy = ((age * age + age * 0.28) * (11.0 + f64::from(seed % 8))) as i32;
+                c.blend(
+                    (x + dx, y + dy + (seed % 5) as i32),
+                    lit(0xe8e2d7, light),
+                    ((1.0 - age / 1.3) * 154.0) as u32,
+                );
+            }
+        }
+    }
     let color = if snow {
         lit(0xfff1d9, light)
     } else {
@@ -296,6 +437,26 @@ fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f64) {
         c.blend((x, y), color, strength);
         if snow && seed % 7 < 2 {
             c.blend((x + 1, y), color, strength / 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raised_edges_have_depth_without_masking_the_walkable_deck() {
+        let mut view = View::default();
+        let mut canvas = Canvas::new();
+        for (scene, raised, deck, foot) in [
+            (Scene::Town, (238, 202), (225, 200), 199),
+            (Scene::Forest, (326, 196), (308, 182), 188),
+        ] {
+            view.prepare(scene, Light::Day, &mut canvas);
+            assert!(view.occludes(raised, foot), "{scene:?}: {raised:?}");
+            assert!(!view.occludes(raised, 250), "{scene:?}: {raised:?}");
+            assert!(!view.occludes(deck, foot), "{scene:?}: {deck:?}");
         }
     }
 }

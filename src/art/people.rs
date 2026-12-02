@@ -1,7 +1,6 @@
 use super::{
     Canvas, Color, Light,
     backdrop::{self, View},
-    grain,
     life::{Parcel, Pose},
     mix,
     world::{Action, point},
@@ -54,7 +53,6 @@ const WARDROBE: [Outfit; 4] = [
 
 pub(super) fn draw(
     c: &mut Canvas,
-    background: &Canvas,
     view: &View,
     light: Light,
     poses: &[Pose; 4],
@@ -73,10 +71,12 @@ pub(super) fn draw(
         } else {
             94
         };
-        for dy in -1i32..=2 {
-            for dx in -5i32..=6 {
-                if dx.abs() + dy.abs() * 2 < 8 && !view.occludes((at.0 + dx, at.1 + dy), at.1) {
-                    c.blend((at.0 + dx, at.1 + dy), 0x202b32, shadow);
+        for dy in -1i32..=5 {
+            for dx in -4i32..=10 {
+                let px = (at.0 + dx, at.1 + dy);
+                let reach = (dx - dy).abs() * 2 + dy.abs() * 2;
+                if reach < 12 && !view.occludes(px, at.1) {
+                    c.blend(px, 0x202b32, shadow * (12 - reach as u32) / 12);
                 }
             }
         }
@@ -85,23 +85,13 @@ pub(super) fn draw(
         if !poses[id].visible {
             continue;
         }
-        resident(
-            c,
-            background,
-            view,
-            light,
-            poses[id],
-            WARDROBE[id],
-            seconds,
-            winter,
-        );
+        resident(c, view, light, poses[id], WARDROBE[id], seconds, winter);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn resident(
     c: &mut Canvas,
-    background: &Canvas,
     view: &View,
     light: Light,
     pose: Pose,
@@ -138,12 +128,10 @@ fn resident(
     let mut pen = |dx: i32, dy: i32, w: i32, h: i32, color| {
         for py in y + dy..y + dy + h {
             for px in x + dx..x + dx + w {
-                if let Some(i) = backdrop::pixel((px, py)) {
-                    if view.occludes((px, py), y) {
-                        c.pixels[i] = background.pixels[i];
-                    } else {
-                        c.pixels[i] = color;
-                    }
+                if !view.occludes((px, py), y)
+                    && let Some(i) = backdrop::pixel((px, py))
+                {
+                    c.pixels[i] = color;
                 }
             }
         }
@@ -248,6 +236,12 @@ fn resident(
             pen(-4, -8 + shift, 8, 3, tint(0x815136));
             pen(1, -8 + shift, 3, 1, tint(0xc49a66));
         }
+        Parcel::Groceries => {
+            let handle = if side { sign * 4 } else { 3 };
+            pen(handle, -6 + shift, 2, 2, tint(0xb18b5f));
+            pen(handle - 1, -4 + shift, 4, 3, tint(0xbb9c65));
+            pen(handle - 1, -3 + shift, 1, 2, tint(0x9d784e));
+        }
         Parcel::Fish if pose.action != Action::Fish => {
             pen(3, -7 + shift, 3, 4, tint(0x94aa9a));
             pen(4, -5 + shift, 2, 2, tint(0x648382));
@@ -256,30 +250,35 @@ fn resident(
         Parcel::Fish | Parcel::Empty => {}
     }
     if pose.action == Action::Water {
-        pen(sign * 5 - 1, -7 + shift, 3, 3, tint(0x799399));
-        pen(sign * 7, -6 + shift, 2, 1, tint(0xabc0b6));
-        for i in 0..4 {
-            let k = ((t * 9.0 + f64::from(i * 3)) % 10.0) as i32;
-            pen(sign * (8 + k / 2), -5 + shift + k / 2, 1, 1, tint(0xacc8c5));
+        let pour = i32::from((t * 2.7).sin() >= -0.2);
+        let dy = if pose.facing.1 > 4.0 { 2 } else { 0 };
+        pen(sign * 5 - 1, -7 + shift + dy, 4, 4, tint(0x799399));
+        pen(sign * 7, -6 + shift + dy, 3, 1, tint(0xabc0b6));
+        if pour > 0 {
+            for i in 0..5 {
+                let k = ((t * 13.0 + f64::from(i * 3)) % 10.0) as i32;
+                pen(
+                    sign * (8 + k / 2),
+                    -5 + shift + dy + k,
+                    1,
+                    1,
+                    tint(0xacc8c5),
+                );
+            }
         }
     }
     if pose.action == Action::Fish {
-        let lift = ((t * 2.8).sin() * 2.0) as i32;
-        for i in 0..19 {
-            pen(sign * i, -8 + i / 5 - lift * i / 19, 1, 1, tint(0xa1865e));
+        let lift = ((t * 2.4).sin() * 2.0) as i32;
+        for i in 0..22 {
+            pen(i, -7 - i / 4 - lift * i / 21, 1, 1, tint(0xa1865e));
         }
-        for i in 0..13 {
-            pen(
-                sign * (18 + i),
-                -5 - lift + i * (8 + lift) / 12,
-                1,
-                1,
-                tint(0x9cb4a6),
-            );
+        let (bx, by) = super::surfaces::fishing_float((x, y), t);
+        let drop = by - y + 12 + lift;
+        for i in 0..=21 {
+            pen(21 + i, -12 - lift + i * drop / 21, 1, 1, tint(0x9cb4a6));
         }
-        let bob = (t * 2.8 + f64::from(grain(x, y) % 8)).sin().round() as i32;
-        if view.is_water((x + sign * 30, y + 3 + bob)) {
-            pen(sign * 30, 3 + bob, 2, 1, tint(0xd0845d));
+        if view.is_water((bx, by)) {
+            pen(bx - x, by - y, 2, 1, tint(0xd0845d));
         }
     }
 }
@@ -288,6 +287,7 @@ fn gesture(action: Action, t: f64) -> i32 {
     let phase = (t * 3.0).sin();
     match action {
         Action::Chat if phase > 0.38 => 3,
+        Action::Browse if phase > 0.15 => 2,
         Action::Harvest | Action::Gather | Action::Collect | Action::Stock => (phase * 2.0) as i32,
         Action::Warm => 2,
         _ => 0,

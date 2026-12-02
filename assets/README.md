@@ -2,7 +2,9 @@
 
 Each 640 × 360 PNG was made as an original whole-scene background using built-in image generation, then resized and converted to a 192-color palette without dithering. Residents, paths, activity selection, weather, water effects, and time-of-day lighting are implemented in Rust. The artwork depicts no residents or animals. No artwork from another game was included.
 
-The matching coordinates are in [layouts.rs](../src/art/layouts.rs). They describe narrow walkable lanes and open areas, reachable destinations, foreground silhouettes with ground-level depth, and the edges of animated materials. The tests verify that the destinations are connected, residents use walkable ground, and the simulated residents maintain spacing. When revising a background, review its map against the new image at 640 × 360.
+The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walkable surfaces, solid footprints, and the foreground silhouettes that cover actors at ground level. Bridge and dock railings use sloped depth so their projected height follows the artwork. [surfaces.rs](../src/art/surfaces.rs) places moving fabric, market stock, water, the mill wheel, crop patches, and tracks in the same coordinate system.
+
+When revising the art, review the walkable surface, the footprint of each obstacle, and the projected silhouette separately at 640 × 360. The tests check reachable destinations, resident spacing, known obstacle footprints and foreground edges, and changes to scene state.
 
 ## Generation prompts
 
