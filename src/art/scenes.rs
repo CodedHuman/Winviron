@@ -1,7 +1,7 @@
 use super::{
     Canvas, Color, Light, SCALE, Scene, WORLD_HEIGHT as HEIGHT, WORLD_WIDTH as WIDTH,
     buildings::{FARM, LODGES, TOWN},
-    grain, lighting, mix, props, raster,
+    farm, grain, lighting, mix, props, raster,
     trails::{self, Bed, paths},
 };
 
@@ -106,7 +106,6 @@ pub(super) const FOREST_WALK: [Point; 12] = [
 pub(super) const FOREST_DOCKS: [(i32, i32, i32, i32); 2] = [(94, 63, 23, 8), (95, 94, 21, 7)];
 
 pub(super) const FOREST_FIRE: Point = (47, 104);
-pub(super) const FARM_MILL: Point = (105, 37);
 pub(super) const SNOW_FIRE: Point = (91, 96);
 pub(super) const CANAL: [i32; 7] = [172, 165, 173, 180, 173, 177, 186];
 
@@ -389,27 +388,104 @@ fn lake(c: &mut Canvas, at: Point, radii: Point, p: Palette, ice: bool) {
     }
 }
 
-fn pier(c: &mut Canvas, area: (i32, i32, i32, i32), p: Palette) {
-    let (x, y, w, h) = area;
-    let dark = p.tone(0x70574b);
-    let wood = p.tone(0xb5916a);
-    c.rect(x - 1, y + 2, w + 2, h, dark);
-    c.rect(x, y, w, h, wood);
-    for col in (x..x + w).step_by(3) {
-        c.pixel_rect(col * SCALE, y * SCALE, 1, h * SCALE, dark);
+fn pier(c: &mut Canvas, (x, y, w, d): (i32, i32, i32, i32), p: Palette) {
+    let base = y + d;
+    let beam = p.tone(0x6c4b3d);
+    let endgrain = p.tone(0x986647);
+    let plank = p.tone(0xb58c61);
+    let bridge = w >= 40;
+    lighting::shadow(
+        c,
+        (x + w / 2, base + 1),
+        (w / 2, d / 4 + 1),
+        6,
+        p.lighting,
+        false,
+    );
+    // Pilings continue below the deck, with short reflected highlights at the waterline.
+    for col in [x + 2, x + w / 2, x + w - 4] {
+        for z in [y, base - 1] {
+            c.rect(col, z, 2, 7, beam);
+            c.pixel_rect(col * SCALE, z * SCALE, 2, 6 * SCALE, endgrain);
+            c.pixel_rect(
+                (col - 1) * SCALE,
+                (z + 6) * SCALE,
+                8,
+                1,
+                mix(p.water, p.grass, 75),
+            );
+        }
+    }
+    c.polygon(
+        [
+            (x, base - 1),
+            (x + w, base - 1),
+            (x + w, base + 3),
+            (x + 1, base + 3),
+        ],
+        beam,
+    );
+    c.polygon(
+        [
+            (x + w, y),
+            (x + w, base + 3),
+            (x + w - 2, base + 1),
+            (x + w - 2, y),
+        ],
+        endgrain,
+    );
+    for col in (x + 3..x + w - 2).step_by(3) {
+        let g = grain(col, y);
+        let run = if bridge {
+            2 + (col - x).min(x + w - col) / 12
+        } else {
+            2
+        };
         c.pixel_rect(
-            col * SCALE + 2,
-            y * SCALE,
-            2,
-            h * SCALE,
-            mix(wood, p.light, 48),
+            col * SCALE,
+            (base + run) * SCALE - 1,
+            5,
+            1,
+            mix(beam, p.water, 64),
+        );
+        c.pixel_rect(col * SCALE, (base + 1) * SCALE, 2, 5, endgrain);
+        c.pixel_rect(
+            col * SCALE + 1,
+            (base + 1) * SCALE + 2,
+            1,
+            1,
+            mix(endgrain, beam, g % 112),
         );
     }
-    for col in [x + 1, x + w - 3] {
-        c.rect(col, y - 1, 2, 3, dark);
-        c.rect(col, y + h - 1, 2, 3, dark);
+    c.rect(x, y, w, d, plank);
+    for col in (x..x + w).step_by(3) {
+        let width = (x + w - col).min(3);
+        let g = grain(col, y);
+        let tint = mix(plank, if g & 4 == 0 { beam } else { p.light }, g % 65);
+        c.rect(col, y, width, d, tint);
+        c.pixel_rect(col * SCALE, y * SCALE, 1, d * SCALE, beam);
+        c.pixel_rect(
+            col * SCALE + 2,
+            y * SCALE + 4,
+            1,
+            3 + (g % (d as u32 * 2)) as i32,
+            mix(tint, p.light, 68),
+        );
+        c.pixel_rect(col * SCALE + 4, (base - 1) * SCALE, 2, 1, beam);
     }
-    c.pixel_rect(x * SCALE, y * SCALE, w * SCALE, 1, mix(wood, p.light, 68));
+    c.pixel_rect(
+        x * SCALE,
+        (base - 1) * SCALE + 2,
+        w * SCALE,
+        1,
+        p.tone(0xcfaa77),
+    );
+    if !bridge {
+        for col in [x + 2, x + w - 4] {
+            c.rect(col, y - 2, 2, 3, beam);
+            c.pixel_rect(col * SCALE, (y - 2) * SCALE, 5, 2, endgrain);
+        }
+    }
 }
 
 fn lamp(c: &mut Canvas, (x, y): Point, p: Palette) {
@@ -425,50 +501,78 @@ fn lamp(c: &mut Canvas, (x, y): Point, p: Palette) {
 }
 
 fn stalls(c: &mut Canvas, x: i32, y: i32, color: Color, p: Palette) {
-    let outline = p.tone(0x594248);
-    let wood = p.tone(0xae805e);
-    lighting::shadow(c, (x + 11, y + 8), (10, 4), 8, p.lighting, false);
-    lighting::pool(c, (x + 12, y + 11), (13, 7), 48, p.lighting);
-    c.rect(x + 1, y + 2, 20, 10, outline);
-    c.rect(x + 2, y + 8, 18, 3, wood);
+    let dark = p.tone(0x60483f);
+    let wood = p.tone(0xb08258);
+    lighting::shadow(c, (x + 11, y + 11), (11, 4), 11, p.lighting, false);
+    lighting::pool(c, (x + 10, y + 12), (13, 7), 50, p.lighting);
+    c.polygon(
+        [
+            (x + 2, y + 7),
+            (x + 19, y + 7),
+            (x + 21, y + 13),
+            (x + 2, y + 13),
+        ],
+        dark,
+    );
+    c.polygon(
+        [
+            (x + 3, y + 9),
+            (x + 19, y + 9),
+            (x + 20, y + 12),
+            (x + 3, y + 12),
+        ],
+        wood,
+    );
     c.pixel_rect(
         (x + 2) * SCALE,
         (y + 9) * SCALE,
         18 * SCALE,
         2,
-        mix(wood, p.light, 72),
+        mix(wood, p.light, 101),
     );
-    for i in 0..5 {
-        let trim = p.tone([0xdf8c6a, 0xd6a75a, 0x98a972, 0xe8ba82, 0xb67c85][i as usize]);
-        let px = (x + 3 + i * 3) * SCALE;
-        let py = (y + 9) * SCALE;
-        c.pixel_rect(px, py - 4, 7, 5, mix(wood, outline, 80));
-        c.pixel_ellipse(px + 2, py - 4, 2, 2, trim);
-        c.pixel_ellipse(px + 5, py - 3, 2, 2, mix(trim, p.light, 65));
+    for col in [x + 2, x + 20] {
+        c.rect(col, y + 4, 1, 10, dark);
+        c.pixel_rect(col * SCALE, (y + 4) * SCALE, 1, 9 * SCALE, wood);
     }
-    c.polygon(
-        [(x, y + 7), (x + 3, y), (x + 19, y), (x + 22, y + 7)],
-        outline,
+    for i in 0..5 {
+        let produce = p.tone([0xd98165, 0xd9b265, 0x8e9e65, 0xe4c28b, 0xac727f][i as usize]);
+        let xx = (x + 4 + i * 3) * SCALE;
+        c.pixel_ellipse(xx, (y + 9) * SCALE - 3, 3, 2, produce);
+        c.pixel_rect(xx - 2, (y + 9) * SCALE - 4, 2, 1, mix(produce, p.light, 97));
+    }
+    let (x, y) = (x * SCALE, y * SCALE);
+    super::solid::surface(
+        c,
+        [
+            (x + 10, y - 3),
+            (x + 53, y - 3),
+            (x + 67, y + 12),
+            (x - 2, y + 12),
+        ],
+        [(0, 0), (60, 0), (60, 20), (0, 20)],
+        |u, v| {
+            let fabric = p.tone(if (u / 10) % 2 == 0 { color } else { 0xe7c99d });
+            let seam = (u % 10 < 2) as u32 * 38;
+            mix(
+                fabric,
+                if v < 7 { p.light } else { dark },
+                if v < 7 { 29 } else { (v as u32 - 7) * 7 + seam },
+            )
+        },
     );
     for i in 0..6 {
-        let base = p.tone(if i % 2 == 0 { color } else { 0xe9c8a7 });
-        for dy in 0..20 {
-            let left = x * SCALE + 9 - dy / 3 + (48 + dy / 2) * i / 6;
-            let right = x * SCALE + 9 - dy / 3 + (48 + dy / 2) * (i + 1) / 6;
-            let folds = (dy * dy / 4) as u32;
-            let tint = if dy < 14 {
-                mix(base, p.tone(0xffd6a2), 79u32.saturating_sub(folds).max(14))
-            } else {
-                mix(base, outline, 35 + (dy - 14) as u32 * 11)
-            };
-            c.pixel_rect(left, y * SCALE + dy, right - left, 1, tint);
-            if dy == 19 {
-                c.pixel_rect(left + 1, y * SCALE + 20, (right - left - 2).max(1), 2, tint);
-            }
-        }
-    }
-    for (dx, dye) in [(4, 0xe3bb83), (17, 0xf1ce8c)] {
-        c.pixel_rect((x + dx) * SCALE, (y + 8) * SCALE - 2, 2, 3, p.tone(dye));
+        let fabric = p.tone(if i % 2 == 0 { color } else { 0xe7c99d });
+        let edge = x - 2 + i * 11;
+        c.pixel_polygon(
+            [
+                (edge, y + 11),
+                (edge + 11, y + 11),
+                (edge + 10, y + 16),
+                (edge + 2, y + 16),
+            ],
+            mix(fabric, dark, 78),
+        );
+        c.pixel_rect(edge + 3, y + 12, 7, 1, mix(fabric, p.light, 57));
     }
 }
 
@@ -599,18 +703,29 @@ fn town(c: &mut Canvas, p: Palette) {
     stalls(c, 109, 69, 0x5f998d, p);
     let (fx, fy) = TOWN_FOUNTAIN;
     lighting::shadow(c, (fx, fy + 1), (8, 4), 6, p.lighting, true);
-    c.ellipse(fx, fy + 1, 8, 5, mix(p.path, p.shadow, 147));
-    c.ellipse(fx, fy - 1, 8, 5, mix(p.path, p.light, 73));
-    c.ellipse(fx, fy - 1, 6, 3, mix(p.water, p.shadow, 62));
-    c.pixel_rect(fx * SCALE - 2, (fy - 4) * SCALE, 4, 3 * SCALE, p.path);
+    let stone = mix(p.path, p.shadow, 37);
+    let pale = mix(stone, p.light, 85);
+    c.ellipse(fx, fy + 2, 8, 5, mix(stone, p.shadow, 123));
+    c.ellipse(fx, fy, 8, 5, stone);
+    c.ellipse(fx, fy - 2, 8, 5, pale);
+    c.ellipse(fx, fy - 2, 6, 4, mix(p.water, p.shadow, 51));
+    c.pixel_ellipse(
+        fx * SCALE - 3,
+        (fy - 3) * SCALE,
+        13,
+        5,
+        mix(p.water, p.grass, 91),
+    );
+    c.pixel_rect(fx * SCALE - 2, (fy - 5) * SCALE, 4, 5 * SCALE, stone);
     c.pixel_ellipse(
         fx * SCALE,
-        (fy - 4) * SCALE,
+        (fy - 4) * SCALE + 2,
         6,
         3,
-        mix(p.path, p.light, 113),
+        mix(stone, p.shadow, 78),
     );
-    c.pixel_ellipse(fx * SCALE, (fy - 4) * SCALE, 4, 1, p.water);
+    c.pixel_ellipse(fx * SCALE, (fy - 4) * SCALE, 6, 3, pale);
+    c.pixel_ellipse(fx * SCALE, (fy - 4) * SCALE - 1, 4, 1, p.water);
     props::bunting(c, (79, 66), 58, p);
     props::planter(c, (24, 46), 12, 0xda8f90, p);
     props::planter(c, (113, 48), 15, 0xb7a1cc, p);
@@ -711,29 +826,7 @@ fn forest(c: &mut Canvas, p: Palette) {
             c.pixel_ellipse(x * SCALE, y * SCALE - 2, 3, 2, p.tone(0xe2a7b4));
         }
     }
-    let (sx, sy) = FOREST_SPRING;
-    for (x, y, radius) in [
-        (sx - 12, sy - 3, 8),
-        (sx + 11, sy - 4, 8),
-        (sx - 7, sy + 1, 5),
-        (sx + 8, sy + 1, 5),
-        (sx + 3, sy - 6, 7),
-        (sx - 2, sy - 7, 7),
-    ] {
-        props::rock(c, (x, y), radius, p, false);
-    }
-    c.polygon(
-        [
-            (sx - 5, sy - 5),
-            (sx + 4, sy - 5),
-            (sx + 3, sy),
-            (sx + 5, sy + 3),
-            (sx - 5, sy + 3),
-            (sx - 3, sy),
-        ],
-        mix(p.water, p.tone(0x9bbfad), 120),
-    );
-    c.ellipse(sx, sy + 3, 7, 2, mix(p.water, p.tone(0xc5d4ba), 120));
+    props::spring(c, FOREST_SPRING, p);
     for shore in [
         (126, 34),
         (179, 29),
@@ -869,32 +962,7 @@ fn meadow(c: &mut Canvas, p: Palette) {
         p,
         Bed::Farm,
     );
-    for (family, (x, y, w, h)) in [
-        (151, 13, 49, 42),
-        (207, 20, 36, 41),
-        (73, 94, 57, 46),
-        (139, 97, 45, 27),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let soil = p.tone(0xa18063);
-        c.rect(x - 1, y - 1, w + 2, h + 2, p.shadow);
-        c.rect(x, y, w, h, soil);
-        for row in (y + 4..y + h - 1).step_by(6) {
-            c.rect(x + 2, row - 2, w - 4, 4, mix(soil, p.path, 82));
-            c.pixel_rect(
-                (x + 2) * SCALE,
-                (row + 2) * SCALE,
-                (w - 4) * SCALE,
-                2,
-                mix(soil, p.shadow, 117),
-            );
-            for col in (x + 5..x + w - 2).step_by(if family == 1 { 6 } else { 5 }) {
-                props::crop(c, (col, row), family, p);
-            }
-        }
-    }
+    farm::garden(c, p);
     let mut trees = [
         (4, 15, 14),
         (17, 31, 10),
@@ -908,47 +976,11 @@ fn meadow(c: &mut Canvas, p: Palette) {
     trees.sort_unstable_by_key(|&(_, y, _)| y);
     grove_shadows(c, &trees, p);
     FARM.shadow(c, p);
-    lighting::shadow(c, (105, 50), (8, 4), 17, p.lighting, true);
+    lighting::shadow(c, farm::MILL_FOOT, (8, 4), 18, p.lighting, true);
     FARM.draw(c, p);
-    let (mx, my) = FARM_MILL;
-    let stone = p.tone(0xd5ba90);
-
-    c.polygon(
-        [
-            (mx - 7, my - 1),
-            (mx + 7, my - 1),
-            (mx + 9, my + 15),
-            (mx - 9, my + 15),
-        ],
-        stone,
-    );
-    c.polygon(
-        [
-            (mx - 9, my),
-            (mx - 5, my - 8),
-            (mx + 6, my - 8),
-            (mx + 9, my),
-        ],
-        p.tone(0x927364),
-    );
-    for py in (my + 1) * SCALE..(my + 15) * SCALE {
-        let height = py - my * SCALE;
-        let radius = 21 + height / 7;
-        for dx in -radius..=radius {
-            let mortar = (height + dx * dx / 130).rem_euclid(7);
-            let xx = mx * SCALE + dx;
-            let block = grain((dx + height / 7 % 2 * 4).div_euclid(9), height / 7);
-            let mut color = mix(stone, p.shadow, (dx + radius) as u32 * 73 / radius as u32);
-            color = mix(color, p.tone(0xe4ca9d), block % 57);
-            if mortar == 0 || (dx + height / 7 % 2 * 4).rem_euclid(9) == 0 {
-                color = mix(color, p.shadow, 82);
-            }
-            c.pixel_rect(xx, py, 1, 1, color);
-        }
-    }
-    c.rect(mx - 2, my + 8, 4, 7, p.tone(0x856553));
+    farm::lean_to(c, p);
+    farm::mill(c, p);
     props::planter(c, (44, 54), 12, 0xd8a490, p);
-    props::woodpile(c, (30, 48), p, false);
     props::bench(c, (73, 56), p, false);
     for (at, produce) in [
         ((29, 68), 0xe4bd66),
@@ -959,13 +991,7 @@ fn meadow(c: &mut Canvas, p: Palette) {
     ] {
         props::crate_of(c, at, produce, p);
     }
-    let (wx, wy) = (16, 105);
-    c.ellipse(wx + 2, wy + 2, 7, 6, p.shadow);
-    c.ellipse(wx, wy, 7, 5, mix(p.path, p.grass, 68));
-    c.ellipse(wx, wy, 5, 3, p.water);
-    c.rect(wx - 6, wy - 5, 2, 6, p.tone(0x876c53));
-    c.rect(wx + 5, wy - 5, 2, 6, p.tone(0x876c53));
-    c.rect(wx - 7, wy - 6, 15, 2, p.tone(0xb59367));
+    farm::well(c, (16, 105), p);
     fence(c, 194, 93, 57, 37, p);
     let gate = p.tone(0xb2916d);
     c.rect(217, 89, 2, 7, p.tone(0x72594d));
@@ -982,13 +1008,26 @@ fn meadow(c: &mut Canvas, p: Palette) {
 
 fn campsite(c: &mut Canvas, (x, y): Point, p: Palette) {
     lighting::pool(c, (x, y), (24, 17), 118, p.lighting);
-    c.ellipse(x, y, 9, 5, mix(p.path, p.shadow, 74));
-    c.ellipse(x, y, 6, 3, p.shadow);
+    let stone = mix(p.path, p.shadow, 76);
+    let lit = mix(p.path, p.light, 89);
+    c.ellipse(x, y + 1, 8, 5, p.shadow);
+    c.ellipse(x, y, 8, 4, stone);
+    c.ellipse(x, y - 1, 6, 3, p.tone(0x54423c));
+    for (dx, dy, size) in [
+        (-6, 0, 5),
+        (5, 1, 5),
+        (-4, 2, 4),
+        (0, 3, 5),
+        (3, 2, 4),
+        (-4, -3, 4),
+        (5, -2, 4),
+    ] {
+        let (xx, yy) = ((x + dx) * SCALE, (y + dy) * SCALE);
+        c.pixel_ellipse(xx, yy, size, 3, mix(stone, p.shadow, 89));
+        c.pixel_ellipse(xx - 1, yy - 2, size - 1, 2, lit);
+    }
     c.line(x - 3, y - 1, x + 3, y + 1, p.tone(0x9b684f));
     c.line(x - 3, y + 1, x + 3, y - 1, p.tone(0x9b684f));
-    for (dx, dy) in [(-5, 0), (5, 0), (0, 3), (0, -3)] {
-        c.pixel_ellipse((x + dx) * SCALE, (y + dy) * SCALE, 4, 3, p.path);
-    }
     c.rect(x - 10, y - 7, 9, 2, p.tone(0x9f7856));
 }
 

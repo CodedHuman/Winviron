@@ -1,10 +1,12 @@
 mod buildings;
 mod clock;
+mod farm;
 mod lighting;
 mod motion;
 mod people;
 mod props;
 mod scenes;
+mod solid;
 mod trails;
 
 const SCALE: i32 = 3;

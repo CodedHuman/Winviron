@@ -2,7 +2,7 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron brings small animated, angled top-down pixel-art scenes to your Windows desktop. Each scene has a designed layout. Residents walk stone lanes, woodland trails, farm tracks, and snow-packed footways, stopping for activities and occasional events. Daylight and dusk cast directional shadows across stone, timber, foliage, and snow. At night, windows and lanterns light nearby surfaces, and the optional clock sits directly over the scene. Everything renders locally in Rust.
+Winviron brings small animated, angled top-down pixel-art scenes to your Windows desktop. Each scene has a designed layout. Residents walk stone lanes, woodland trails, farm tracks, and snow-packed footways, stopping for activities and occasional events. Raised structures and planted rows catch directional light across roof slopes, side walls, and the ground. At night, windows and lanterns light nearby surfaces, and the optional clock sits directly over the scene. Everything renders locally in Rust.
 
 ![Lantern Town at dusk with amber lights, canal reflections, and the optional clock](docs/lantern-town.webp)
 
@@ -14,7 +14,7 @@ Winviron brings small animated, angled top-down pixel-art scenes to your Windows
 | --- | --- |
 | **Lantern Town** | Canal footbridge, flower boxes, a café terrace, and an occasional paper lantern release. |
 | **Fernwood Trail** | A wooded campsite with a spring-fed lily pond, fishing spots, and ducks. |
-| **Bramble Meadow** | A farm with a creek, pumpkin and lavender beds, and a pasture with grazing sheep. |
+| **Bramble Meadow** | A stone mill, a timber lean-to, raised crop beds, and a pasture with grazing sheep. |
 | **Snowfall Hollow** | Snowy lodges with stacked firewood, a skating loop, and gusts over a frozen pond. |
 
 <p>

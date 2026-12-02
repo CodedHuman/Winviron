@@ -1,13 +1,11 @@
-use std::f64::consts::TAU;
-
 use super::{
     Canvas, DESIGN_HEIGHT as HEIGHT, DESIGN_WIDTH as WIDTH, Light, SCALE, Scene,
     buildings::{FARM, LODGES, TOWN},
-    grain, lighting, mix,
+    farm, grain, lighting, mix,
     people::{Facing, Person},
     scenes::{
-        FARM_MILL, FOREST_FIRE, FOREST_SPRING, FOREST_WALK, Palette, Point, SNOW_FIRE,
-        TOWN_FOUNTAIN, TOWN_LAMPS, TOWN_WALK, canal_center,
+        FOREST_FIRE, FOREST_SPRING, FOREST_WALK, Palette, Point, SNOW_FIRE, TOWN_FOUNTAIN,
+        TOWN_LAMPS, TOWN_WALK, canal_center,
     },
 };
 
@@ -318,10 +316,10 @@ fn forest(c: &mut Canvas, p: Palette, t: f64) {
     for i in 0..10 {
         let g = grain(i, 31);
         let length = 2 + (g % 5) as i32;
-        let drop = (t * 21.0 + f64::from(i * 7)).rem_euclid(21.0) as i32;
-        let xx = x + ((g >> 8) % 19) as i32 - 9;
+        let drop = (t * 21.0 + f64::from(i * 7)).rem_euclid(30.0) as i32;
+        let xx = x + ((g >> 8) % 11) as i32 - 5 + drop / 13;
         for dy in 0..length {
-            c.shade_pixel(xx, y - 13 + drop + dy, foam, 96);
+            c.shade_pixel(xx, y - 24 + drop + dy, foam, 96);
         }
         let ring = (t * 7.0 + f64::from(i * 5)).rem_euclid(19.0) as i32;
         let outward = (xx - x).signum() * ring / 2;
@@ -407,39 +405,7 @@ fn duck(c: &mut Canvas, at: (f64, f64), east: bool, size: f64, p: Palette) {
 }
 
 fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
-    let (x, y) = FARM_MILL;
-    let velocity = if weather { 0.64 } else { 0.3 };
-    let x = x * SCALE;
-    let y = y * SCALE;
-    for i in 0..4 {
-        let (s, co) = (t * velocity + f64::from(i) * TAU / 4.0).sin_cos();
-        let endpoint = |radius: f64, width: f64| {
-            (
-                x + (co * radius - s * width) as i32,
-                y + (s * radius + co * width) as i32,
-            )
-        };
-        c.pixel_polygon(
-            [
-                endpoint(2.0, -1.0),
-                endpoint(34.0, -2.0),
-                endpoint(36.0, 6.0),
-                endpoint(13.0, 5.0),
-            ],
-            p.tone(0x7f6557),
-        );
-        c.pixel_polygon(
-            [
-                endpoint(14.0, 0.0),
-                endpoint(33.0, 0.0),
-                endpoint(33.0, 5.0),
-                endpoint(16.0, 4.0),
-            ],
-            p.tone(0xead4a5),
-        );
-    }
-    c.pixel_ellipse(x, y, 4, 4, p.tone(0x72645a));
-    c.pixel_ellipse(x - 1, y - 1, 2, 2, p.light);
+    farm::sails(c, p, t, weather);
     let farming = [
         Stop((117, 63), Activity::Walk),
         Stop((139, 59), Activity::Walk),
