@@ -1,4 +1,6 @@
 mod buildings;
+mod clock;
+mod lighting;
 mod motion;
 mod people;
 mod props;
@@ -338,6 +340,7 @@ impl Animation {
         let palette = scenes::palette(settings.scene, light);
         if self.key != Some(key) {
             scenes::paint(&mut self.background, settings.scene, palette);
+            lighting::grade(&mut self.background, settings.scene, light);
             self.key = Some(key);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
@@ -349,7 +352,7 @@ impl Animation {
             settings.weather,
         );
         if settings.clock {
-            clock(&mut self.frame, moment, viewport);
+            clock::paint(&mut self.frame, moment, viewport);
         }
         &self.frame
     }
@@ -375,90 +378,6 @@ fn mix(a: Color, b: Color, amount: u32) -> Color {
         let to = (b >> shift) & 255;
         color | (((from * (256 - amount) + to * amount) / 256) << shift)
     })
-}
-
-fn clock(canvas: &mut Canvas, time: Moment, view: Viewport) {
-    const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-    const MONTHS: [&str; 12] = [
-        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-    ];
-    let left = (view.x * WORLD_WIDTH + WIDTH - 1) / WIDTH;
-    let top = (view.y * WORLD_HEIGHT + HEIGHT - 1) / HEIGHT;
-    let view = Viewport {
-        x: left,
-        y: top,
-        w: (view.x + view.w) * WORLD_WIDTH / WIDTH - left,
-        h: (view.y + view.h) * WORLD_HEIGHT / HEIGHT - top,
-    };
-    let day = DAYS[usize::from(time.weekday) % DAYS.len()];
-    let month = MONTHS[usize::from(time.month.saturating_sub(1)) % MONTHS.len()];
-    let date = format!("{day} {:02} {month}", time.day);
-    let hour = format!("{:02}:{:02}", time.hour, time.minute);
-    if view.w < 49 || view.h < 23 {
-        return;
-    }
-    let margin = 8.min((view.w - 49) / 2).min((view.h - 22) / 2);
-    let x = view.x + view.w - 49 - margin;
-    let y = view.y + margin;
-    canvas.rect(x + 1, y + 22, 47, 1, 0x171c30);
-    canvas.rect(x, y, 49, 22, 0x222943);
-    canvas.rect(x + 2, y + 1, 45, 1, 0x735969);
-    label(canvas, &hour, x + 5, y + 4, 2, 0xffe4ad);
-    label(canvas, &date, x + 5, y + 15, 1, 0xd2bccb);
-}
-
-fn label(canvas: &mut Canvas, text: &str, x: i32, y: i32, scale: i32, color: Color) {
-    for (index, letter) in text.chars().enumerate() {
-        let rows = match letter {
-            '0' => [7, 5, 5, 5, 7],
-            '1' => [2, 6, 2, 2, 7],
-            '2' => [7, 1, 7, 4, 7],
-            '3' => [7, 1, 7, 1, 7],
-            '4' => [5, 5, 7, 1, 1],
-            '5' => [7, 4, 7, 1, 7],
-            '6' => [7, 4, 7, 5, 7],
-            '7' => [7, 1, 2, 2, 2],
-            '8' => [7, 5, 7, 5, 7],
-            '9' => [7, 5, 7, 1, 7],
-            ':' => [0, 2, 0, 2, 0],
-            'A' => [2, 5, 7, 5, 5],
-            'B' => [6, 5, 6, 5, 6],
-            'C' => [7, 4, 4, 4, 7],
-            'D' => [6, 5, 5, 5, 6],
-            'E' => [7, 4, 6, 4, 7],
-            'F' => [7, 4, 6, 4, 4],
-            'G' => [7, 4, 5, 5, 7],
-            'H' => [5, 5, 7, 5, 5],
-            'I' => [7, 2, 2, 2, 7],
-            'J' => [1, 1, 1, 5, 7],
-            'L' => [4, 4, 4, 4, 7],
-            'M' => [5, 7, 7, 5, 5],
-            'N' => [5, 7, 7, 7, 5],
-            'O' => [7, 5, 5, 5, 7],
-            'P' => [7, 5, 7, 4, 4],
-            'R' => [6, 5, 6, 5, 5],
-            'S' => [7, 4, 7, 1, 7],
-            'T' => [7, 2, 2, 2, 2],
-            'U' => [5, 5, 5, 5, 7],
-            'V' => [5, 5, 5, 5, 2],
-            'W' => [5, 5, 7, 7, 5],
-            'Y' => [5, 5, 2, 2, 2],
-            _ => [0; 5],
-        };
-        for (row, bits) in rows.into_iter().enumerate() {
-            for column in 0..3 {
-                if bits & (4 >> column) != 0 {
-                    canvas.rect(
-                        x + (index as i32 * 4 + column) * scale,
-                        y + row as i32 * scale,
-                        scale,
-                        scale,
-                        color,
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

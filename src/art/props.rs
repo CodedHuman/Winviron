@@ -1,5 +1,5 @@
 use super::{
-    Canvas, Color, SCALE, grain, mix,
+    Canvas, Color, SCALE, grain, lighting, mix,
     scenes::{Palette, Point},
 };
 
@@ -39,37 +39,70 @@ pub(super) fn bench(c: &mut Canvas, (x, y): Point, p: Palette, snow: bool) {
 }
 
 pub(super) fn rock(c: &mut Canvas, (x, y): Point, radius: i32, p: Palette, snow: bool) {
-    let stone = p.tone(0x8f9391);
-    let bright = if snow { p.grass } else { p.tone(0xb3ae8d) };
-    c.ellipse(x + 1, y + 2, radius + 1, radius / 2 + 1, p.shadow);
+    let stone = p.tone(if snow { 0x8d9baa } else { 0x85837a });
+    let bright = p.tone(if snow { 0xe9f1ef } else { 0xb7ad90 });
+    let lichen = p.tone(if snow { 0xa6bdcf } else { 0x95976c });
+    let cut = (grain(x, y) % 3) as i32;
+    lighting::shadow(
+        c,
+        (x, y + 2),
+        (radius + 1, radius / 2 + 1),
+        radius + 1,
+        p.lighting,
+        true,
+    );
     c.polygon(
         [
             (x - radius, y),
             (x - radius / 2, y - radius / 2 - 1),
-            (x + radius / 3, y - radius / 2 - 1),
+            (x + radius / 3, y - radius / 2 - cut),
             (x + radius, y - 1),
             (x + radius - 1, y + 2),
             (x - radius + 2, y + 3),
         ],
-        stone,
+        mix(stone, p.shadow, 91),
     );
+    let ridge = (x + radius / 2, y - 1);
     c.polygon(
         [
             (x - radius, y),
             (x - radius / 2, y - radius / 2 - 1),
-            (x + radius / 3, y - radius / 2 - 1),
-            (x + radius / 2, y),
+            (x + radius / 3, y - radius / 2 - cut),
+            ridge,
             (x - radius / 3, y + 1),
         ],
         bright,
     );
-    c.pixel_rect(
-        (x - 1) * SCALE,
-        (y - 1) * SCALE,
-        5,
-        1,
-        mix(bright, p.light, 65),
+    c.polygon(
+        [
+            ridge,
+            (x + radius, y - 1),
+            (x + radius - 1, y + 2),
+            (x - radius + 2, y + 3),
+            (x - radius / 3, y + 1),
+        ],
+        stone,
     );
+    for dx in -radius..radius {
+        let g = grain(x + dx, y);
+        if g % 3 < 2 {
+            let px = (x + dx) * SCALE;
+            let py = y * SCALE - (g % (radius as u32 + 1)) as i32;
+            if c.sample(px, py) == Some(bright) {
+                c.pixel_rect(px, py, 2 + (g % 4) as i32, 1, mix(bright, lichen, 130));
+            }
+        }
+    }
+    if radius >= 6 {
+        c.stroke(
+            (x - 1) * SCALE,
+            (y - 2) * SCALE,
+            (x - 1) * SCALE + 4,
+            (y - 1) * SCALE,
+            1,
+            lichen,
+        );
+    }
 }
 
 pub(super) fn reeds(c: &mut Canvas, (x, y): Point, p: Palette) {

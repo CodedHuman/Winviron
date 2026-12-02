@@ -1,11 +1,14 @@
 use std::f64::consts::TAU;
 
 use super::{
-    Canvas, DESIGN_HEIGHT as HEIGHT, DESIGN_WIDTH as WIDTH, SCALE, Scene,
+    Canvas, DESIGN_HEIGHT as HEIGHT, DESIGN_WIDTH as WIDTH, Light, SCALE, Scene,
     buildings::{FARM, LODGES, TOWN},
-    grain, mix,
+    grain, lighting, mix,
     people::{Facing, Person},
-    scenes::{FARM_MILL, FOREST_FIRE, Palette, Point, SNOW_FIRE, TOWN_LAMPS, canal_center},
+    scenes::{
+        FARM_MILL, FOREST_FIRE, FOREST_SPRING, Palette, Point, SNOW_FIRE, TOWN_FOUNTAIN,
+        TOWN_LAMPS, canal_center,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +164,29 @@ pub(super) fn paint(c: &mut Canvas, scene: Scene, p: Palette, t: f64, weather: b
 }
 
 fn town(c: &mut Canvas, p: Palette, t: f64) {
+    let (fx, fy) = TOWN_FOUNTAIN;
+    for i in 0..8 {
+        let age = (t * 2.0 + f64::from(i) / 8.0).fract();
+        let dx = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let x = fx * SCALE + (age * dx * 12.0) as i32;
+        let y = (fy - 4) * SCALE + (age * (17.0 * age - 10.0)) as i32;
+        c.shade_pixel(x, y, p.tone(0xdce2d1), 122);
+    }
+    if p.lighting != Light::Day {
+        // Short, broken horizontal highlights mirror the bridge lanterns below the deck.
+        for (x, seed) in [(159, 31), (192, 18)] {
+            for i in 0..13 {
+                let phase = (t * 1.5 + f64::from(i * 13 + seed)).sin();
+                let px = x * SCALE + (phase * 3.0) as i32;
+                let y = (88 + i) * SCALE + (phase * 2.0) as i32;
+                let amplitude = (75 - i * 4) as u32;
+                let width = 1 + ((i * 7 + seed) % 5) + (phase * 2.0).max(0.0) as i32;
+                for dx in -width..width {
+                    c.shade_pixel(px + dx, y, 0xf4bf86, amplitude);
+                }
+            }
+        }
+    }
     let boat_y = 70.0 + (t * 0.15).sin() * 44.0;
     // On the far side of the bridge the hull is occluded by the deck.
     if !(69.0..91.0).contains(&boat_y) {
@@ -292,6 +318,20 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
 }
 
 fn forest(c: &mut Canvas, p: Palette, t: f64) {
+    let (x, y) = (FOREST_SPRING.0 * SCALE, FOREST_SPRING.1 * SCALE);
+    let foam = p.tone(0xcbe3c9);
+    for i in 0..10 {
+        let g = grain(i, 31);
+        let length = 2 + (g % 5) as i32;
+        let drop = (t * 21.0 + f64::from(i * 7)).rem_euclid(21.0) as i32;
+        let xx = x + ((g >> 8) % 19) as i32 - 9;
+        for dy in 0..length {
+            c.shade_pixel(xx, y - 13 + drop + dy, foam, 96);
+        }
+        let ring = (t * 7.0 + f64::from(i * 5)).rem_euclid(19.0) as i32;
+        let outward = (xx - x).signum() * ring / 2;
+        c.shade_pixel(xx + outward, y + 9 + ring / 3, foam, 100 - ring as u32 * 4);
+    }
     let angle = t * 0.38;
     for (offset, size) in [(0.0, 1.0), (0.24, 0.67)] {
         let theta = angle - offset;
@@ -499,6 +539,8 @@ fn snow(c: &mut Canvas, p: Palette, t: f64) {
 }
 
 fn fire(c: &mut Canvas, (x, y): Point, p: Palette, t: f64) {
+    let flicker = 17 + ((t * 9.7).sin() * 8.0 + (t * 21.0).cos() * 4.0) as i32;
+    lighting::pool(c, (x, y), (13, 9), flicker, p.lighting);
     let x = x * SCALE;
     let y = y * SCALE;
     let height = 13 + (t * 14.0).sin().mul_add(3.0, 0.0) as i32;
