@@ -1,184 +1,295 @@
-use super::{Canvas, Color, lighting, mix, raster, scenes::Palette};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Facing {
-    North,
-    East,
-    South,
-    West,
-}
-
-impl Facing {
-    pub fn from_movement(dx: i32, dy: i32) -> Self {
-        if dx.abs() > dy.abs() {
-            if dx < 0 { Self::West } else { Self::East }
-        } else if dy < 0 {
-            Self::North
-        } else {
-            Self::South
-        }
-    }
-}
+use super::{
+    Canvas, Color, Light,
+    backdrop::{self, View},
+    grain,
+    life::{Parcel, Pose},
+    mix,
+    world::{Action, point},
+};
 
 #[derive(Clone, Copy)]
-enum Hat {
-    Beanie,
-    Hair,
-    Hood,
-    Straw,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Person {
-    skin: Color,
-    hair: Color,
+struct Outfit {
     coat: Color,
-    accent: Color,
-    hat: Hat,
+    trim: Color,
+    hair: Color,
+    skin: Color,
+    cap: bool,
+    apron: bool,
 }
 
-const FRONT: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohsssho", b"osdsdso", b".ossso."];
-const BACK: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohhhhho", b"ohhhhho", b".ohhho."];
-const SIDE: [&[u8]; 5] = [b"..ooo..", b".ohhho.", b"ohhhsso", b"ohssds.", b"..osso."];
-const JACKET: [&[u8]; 3] = [b".ocaco.", b"occacco", b".occco."];
+const WARDROBE: [Outfit; 4] = [
+    Outfit {
+        coat: 0x88764e,
+        trim: 0xc0a375,
+        hair: 0x4c382d,
+        skin: 0xb98160,
+        cap: true,
+        apron: false,
+    },
+    Outfit {
+        coat: 0x526f65,
+        trim: 0xd0a773,
+        hair: 0x3b2d31,
+        skin: 0xa36850,
+        cap: false,
+        apron: true,
+    },
+    Outfit {
+        coat: 0x9e6056,
+        trim: 0xd7bb93,
+        hair: 0x775243,
+        skin: 0xd6a07b,
+        cap: false,
+        apron: false,
+    },
+    Outfit {
+        coat: 0x687091,
+        trim: 0xbc9470,
+        hair: 0x534234,
+        skin: 0xc58963,
+        cap: true,
+        apron: false,
+    },
+];
 
-impl Person {
-    pub const CAST: [Self; 4] = [
-        Self {
-            skin: 0xf1bf9b,
-            hair: 0x795044,
-            coat: 0xb86260,
-            accent: 0xe5ad75,
-            hat: Hat::Beanie,
-        },
-        Self {
-            skin: 0xbc7a56,
-            hair: 0x4c333a,
-            coat: 0x658c7c,
-            accent: 0xd9ab87,
-            hat: Hat::Hair,
-        },
-        Self {
-            skin: 0xd69776,
-            hair: 0x604957,
-            coat: 0x8d7aab,
-            accent: 0xe9c6a4,
-            hat: Hat::Hood,
-        },
-        Self {
-            skin: 0xa76748,
-            hair: 0x413037,
-            coat: 0x6b858f,
-            accent: 0xe7bc81,
-            hat: Hat::Straw,
-        },
-    ];
-
-    pub fn paint(
-        &self,
-        c: &mut Canvas,
-        position: (i32, i32),
-        facing: Facing,
-        gait: f64,
-        p: Palette,
-        skating: bool,
-    ) {
-        let (x, y) = position;
-        let (cx, cy) = (raster(x), raster(y));
-        let outline = p.tone(0x473641);
-        let jacket = p.tone(self.coat);
-        let accent = p.tone(self.accent);
-        let hair = p.tone(self.hair);
-        let skin = p.tone(self.skin);
-        let bob = (gait.sin().abs() > 0.64) as i32;
-        let step = (gait.sin() * if skating { 2.4 } else { 1.4 }).round() as i32;
-        lighting::contact(c, (x + 1, y + 1), (8, 3), p.shadow);
-        for (side, shift) in [(-1, -step), (1, step)] {
-            let foot = cx
-                + side * 3
-                + if matches!(facing, Facing::East | Facing::West) {
-                    shift
-                } else {
-                    0
-                };
-            let depth = if matches!(facing, Facing::North | Facing::South) {
-                shift
-            } else {
-                0
-            };
-            c.raster_rect(foot - 1, cy - 3 + depth, 3, 3, outline);
-            if skating {
-                c.raster_rect(foot - 2, cy + depth, 5, 1, 0xcfdae2);
-            }
+pub(super) fn draw(
+    c: &mut Canvas,
+    background: &Canvas,
+    view: &View,
+    light: Light,
+    poses: &[Pose; 4],
+    seconds: f64,
+    winter: bool,
+) {
+    let mut sorted = [0, 1, 2, 3];
+    sorted.sort_by(|&a, &b| poses[a].at.1.total_cmp(&poses[b].at.1));
+    for id in sorted {
+        if !poses[id].visible {
+            continue;
         }
-        let head = match facing {
-            Facing::North => BACK,
-            Facing::South => FRONT,
-            _ => SIDE,
+        let at = point(poses[id].at);
+        let shadow = if poses[id].action == Action::Skate {
+            47
+        } else {
+            94
         };
-        let mirrored = facing == Facing::West;
-        for (row, line) in head.into_iter().chain(JACKET).enumerate() {
-            for (column, &cell) in line.iter().enumerate() {
-                let color = match cell {
-                    b'o' => outline,
-                    b'h' => hair,
-                    b's' => skin,
-                    b'd' => mix(skin, outline, 166),
-                    b'c' => jacket,
-                    b'a' => {
-                        if facing == Facing::North {
-                            jacket
-                        } else {
-                            accent
-                        }
+        for dy in -1i32..=2 {
+            for dx in -5i32..=6 {
+                if dx.abs() + dy.abs() * 2 < 8 && !view.occludes((at.0 + dx, at.1 + dy), at.1) {
+                    c.blend((at.0 + dx, at.1 + dy), 0x202b32, shadow);
+                }
+            }
+        }
+    }
+    for id in sorted {
+        if !poses[id].visible {
+            continue;
+        }
+        resident(
+            c,
+            background,
+            view,
+            light,
+            poses[id],
+            WARDROBE[id],
+            seconds,
+            winter,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resident(
+    c: &mut Canvas,
+    background: &Canvas,
+    view: &View,
+    light: Light,
+    pose: Pose,
+    outfit: Outfit,
+    t: f64,
+    winter: bool,
+) {
+    let (x, y) = point(pose.at);
+    let moving = matches!(pose.action, Action::Walk | Action::Skate);
+    let side = pose.facing.0.abs() > pose.facing.1.abs() * 0.78;
+    let sign = if pose.facing.0 < 0.0 { -1 } else { 1 };
+    let back = !side && pose.facing.1 < 0.0;
+    let lean = if moving && side { sign } else { 0 };
+    let sway = if moving {
+        (pose.stride * 0.44).sin()
+    } else {
+        0.0
+    };
+    let bounce = i32::from(moving && sway.abs() > 0.76);
+    let bend = i32::from(
+        matches!(pose.action, Action::Harvest | Action::Gather) && (t * 1.8).sin() > -0.2,
+    ) * 2;
+    let seated = i32::from(pose.action == Action::Rest) * 2;
+    let shift = bend + seated - bounce;
+    let shade = ((158i32 - view.illuminance((x, y)) as i32) / 2).clamp(0, 49) as u32;
+    let tint = |color| mix(backdrop::lit(color, light), 0x354353, shade);
+    let seam = tint(0x3f3431);
+    let boot = tint(0x594238);
+    let cloth = tint(outfit.coat);
+    let light_cloth = tint(mix(outfit.coat, outfit.trim, 96));
+    let cuff = tint(outfit.trim);
+    let skin = tint(outfit.skin);
+    let hair = tint(outfit.hair);
+    let mut pen = |dx: i32, dy: i32, w: i32, h: i32, color| {
+        for py in y + dy..y + dy + h {
+            for px in x + dx..x + dx + w {
+                if let Some(i) = backdrop::pixel((px, py)) {
+                    if view.occludes((px, py), y) {
+                        c.pixels[i] = background.pixels[i];
+                    } else {
+                        c.pixels[i] = color;
                     }
-                    _ => continue,
-                };
-                let column = if mirrored { 6 - column } else { column };
-                c.raster_rect(
-                    cx + column as i32 * 2 - 7,
-                    cy + row as i32 * 2 - 17 - bob,
-                    2,
-                    2,
-                    color,
-                );
+                }
             }
         }
-        let top = cy - 17 - bob;
-        match self.hat {
-            Hat::Beanie => {
-                c.raster_rect(cx - 5, top - 1, 10, 4, jacket);
-                c.raster_rect(cx - 6, top + 3, 12, 2, accent);
-                c.raster_rect(cx - 1, top - 3, 3, 2, accent);
-            }
-            Hat::Hair => c.raster_rect(cx - 4, top + 1, 5, 2, mix(hair, p.light, 65)),
-            Hat::Hood => {
-                c.raster_rect(cx - 5, top - 1, 10, 4, jacket);
-                c.raster_rect(cx - 6, top + 2, 2, 5, jacket);
-                c.raster_rect(cx + 4, top + 2, 2, 5, jacket);
-            }
-            Hat::Straw => {
-                c.raster_rect(cx - 5, top - 2, 10, 5, mix(accent, p.light, 55));
-                c.raster_rect(cx - 8, top + 2, 16, 2, accent);
-                c.raster_rect(cx - 5, top + 1, 10, 1, hair);
-            }
+    };
+
+    // Legs on different phases, with separate silhouettes for a stride and a glide.
+    let stride = (sway
+        * if pose.action == Action::Skate {
+            3.0
+        } else {
+            2.0
+        })
+    .round() as i32;
+    for foot in [-1, 1] {
+        let (leg_x, leg_y) = if side {
+            (foot + stride * foot, foot.max(0) - 1)
+        } else {
+            (foot * 2, stride * foot / 2 - 1)
+        };
+        pen(leg_x - 1, leg_y - 4 + seated, 2, 4, seam);
+        pen(leg_x - 1, leg_y + seated - 1, 2 + i32::from(side), 2, boot);
+        if pose.action == Action::Skate {
+            pen(leg_x - 2, leg_y + 1, 4, 1, tint(0xbfced2));
         }
-        if facing == Facing::North && matches!(self.hat, Hat::Hair | Hat::Straw) {
-            c.raster_rect(cx - 3, cy - 7, 6, 4, accent);
-            c.raster_rect(cx - 2, cy - 4, 4, 1, outline);
+    }
+
+    let shoulder = if side { 5 } else { 7 };
+    pen(-shoulder / 2 + lean, -12 + shift, shoulder, 3, light_cloth);
+    pen(
+        -shoulder / 2,
+        -9 + shift,
+        shoulder,
+        if winter { 7 } else { 6 },
+        cloth,
+    );
+    pen(shoulder / 2 - 1, -10 + shift, 2, 6, mix(cloth, seam, 82));
+    pen(-shoulder / 2, -5 + shift, shoulder, 1, mix(cloth, seam, 96));
+    if outfit.apron && !back && !side {
+        pen(-2, -9 + shift, 4, 5, tint(0xa99b79));
+        pen(-2, -6 + shift, 4, 1, cuff);
+    } else if winter || outfit.apron {
+        pen(-3 + lean, -11 + shift, 6, 2, cuff);
+        pen(if side { sign } else { -2 }, -9 + shift, 2, 3, cuff);
+    }
+    let arm = if moving {
+        (sway * 1.8).round() as i32
+    } else {
+        gesture(pose.action, t)
+    };
+    for arm_side in [-1, 1] {
+        let ax = arm_side * (shoulder / 2 + 1) + lean;
+        let ay = -10 + shift + arm * arm_side;
+        pen(
+            ax - 1,
+            ay,
+            2,
+            4,
+            if arm_side < 0 { light_cloth } else { cloth },
+        );
+        pen(ax - 1, ay + 3, 1, 1, skin);
+    }
+
+    // A small head and longer body keep the residents in scale with the plate.
+    let head = -16 + shift;
+    pen(-2 + lean, head, 4, 2, hair);
+    pen(-3 + lean, head + 1, 6, 3, hair);
+    if !back {
+        let face = lean + if side { sign } else { 0 };
+        pen(face - 2, head + 2, 4, 3, skin);
+        pen(face + sign, head + 2, 1, 1, tint(0x6c4c3c));
+        pen(
+            face - 1,
+            head + 2,
+            1,
+            1,
+            tint(mix(outfit.skin, 0xeccba5, 86)),
+        );
+    } else {
+        pen(-2 + lean, head + 3, 4, 2, hair);
+    }
+    if outfit.cap {
+        pen(-2 + lean, head - 1, 4, 2, light_cloth);
+        pen(-3 + lean, head + 1, 6, 1, cuff);
+    } else {
+        pen(
+            -3 + lean,
+            head + 1,
+            3,
+            2,
+            tint(mix(outfit.hair, 0x98816c, 47)),
+        );
+    }
+
+    match pose.parcel {
+        Parcel::Produce => {
+            pen(-3, -8 + shift, 6, 4, tint(0x9c633e));
+            pen(-3, -9 + shift, 6, 1, tint(0xd0a272));
+            pen(-2, -10 + shift, 2, 1, tint(0x8d9b55));
+            pen(1, -10 + shift, 1, 2, tint(0xb7794b));
+        }
+        Parcel::Timber => {
+            pen(-4, -8 + shift, 8, 3, tint(0x815136));
+            pen(1, -8 + shift, 3, 1, tint(0xc49a66));
+        }
+        Parcel::Fish if pose.action != Action::Fish => {
+            pen(3, -7 + shift, 3, 4, tint(0x94aa9a));
+            pen(4, -5 + shift, 2, 2, tint(0x648382));
+            pen(5, -8 + shift, 1, 2, tint(0xc9c4a7));
+        }
+        Parcel::Fish | Parcel::Empty => {}
+    }
+    if pose.action == Action::Water {
+        pen(sign * 5 - 1, -7 + shift, 3, 3, tint(0x799399));
+        pen(sign * 7, -6 + shift, 2, 1, tint(0xabc0b6));
+        for i in 0..4 {
+            let k = ((t * 9.0 + f64::from(i * 3)) % 10.0) as i32;
+            pen(sign * (8 + k / 2), -5 + shift + k / 2, 1, 1, tint(0xacc8c5));
+        }
+    }
+    if pose.action == Action::Fish {
+        let lift = ((t * 2.8).sin() * 2.0) as i32;
+        for i in 0..19 {
+            pen(sign * i, -8 + i / 5 - lift * i / 19, 1, 1, tint(0xa1865e));
+        }
+        for i in 0..13 {
+            pen(
+                sign * (18 + i),
+                -5 - lift + i * (8 + lift) / 12,
+                1,
+                1,
+                tint(0x9cb4a6),
+            );
+        }
+        let bob = (t * 2.8 + f64::from(grain(x, y) % 8)).sin().round() as i32;
+        if view.is_water((x + sign * 30, y + 3 + bob)) {
+            pen(sign * 30, 3 + bob, 2, 1, tint(0xd0845d));
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn walkers_use_all_four_views() {
-        assert!(Facing::from_movement(5, 1) == Facing::East);
-        assert!(Facing::from_movement(-5, 1) == Facing::West);
-        assert!(Facing::from_movement(1, 5) == Facing::South);
-        assert!(Facing::from_movement(1, -5) == Facing::North);
+fn gesture(action: Action, t: f64) -> i32 {
+    let phase = (t * 3.0).sin();
+    match action {
+        Action::Chat if phase > 0.38 => 3,
+        Action::Harvest | Action::Gather | Action::Collect | Action::Stock => (phase * 2.0) as i32,
+        Action::Warm => 2,
+        _ => 0,
     }
 }

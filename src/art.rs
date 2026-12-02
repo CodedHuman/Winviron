@@ -1,26 +1,13 @@
-mod buildings;
+mod backdrop;
 mod clock;
-mod farm;
-mod lighting;
-mod motion;
+mod layouts;
+mod life;
 mod people;
-mod props;
-mod scenes;
-mod solid;
-mod terrain;
-mod trails;
+mod world;
 
-const SCALE: i32 = 3;
-const WORLD_WIDTH: i32 = 256;
-const WORLD_HEIGHT: i32 = 144;
-const DESIGN_WIDTH: i32 = WORLD_WIDTH * SCALE;
-const DESIGN_HEIGHT: i32 = WORLD_HEIGHT * SCALE;
-pub const WIDTH: i32 = DESIGN_WIDTH * 5 / 6;
-pub const HEIGHT: i32 = DESIGN_HEIGHT * 5 / 6;
+pub const WIDTH: i32 = 640;
+pub const HEIGHT: i32 = 360;
 
-fn raster(n: i32) -> i32 {
-    (n * 5).div_euclid(6)
-}
 pub type Color = u32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,7 +35,7 @@ impl Scene {
         match self {
             Self::Town => "Take the footbridge to the canal market.",
             Self::Forest => "Follow the boardwalk through a quiet woodland.",
-            Self::Meadow => "Watch the farm settle into its daily routine.",
+            Self::Meadow => "Follow the orchard tracks to the mill.",
             Self::Snow => "Lodge lights overlook a frozen skating pond.",
         }
     }
@@ -190,20 +177,6 @@ impl Canvas {
         }
     }
 
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
-        self.pixel_rect(x * SCALE, y * SCALE, w * SCALE, h * SCALE, color);
-    }
-
-    fn pixel_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
-        self.raster_rect(
-            raster(x),
-            raster(y),
-            raster(x + w) - raster(x),
-            raster(y + h) - raster(y),
-            color,
-        );
-    }
-
     fn raster_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
         let left = x.clamp(0, WIDTH) as usize;
         let right = (x + w).clamp(0, WIDTH) as usize;
@@ -215,97 +188,9 @@ impl Canvas {
         }
     }
 
-    fn ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
-        self.pixel_ellipse(x * SCALE, y * SCALE, rx * SCALE, ry * SCALE, color);
-    }
-
-    fn pixel_ellipse(&mut self, x: i32, y: i32, rx: i32, ry: i32, color: Color) {
-        let (x, y, rx, ry) = (raster(x), raster(y), raster(rx), raster(ry).max(1));
-        for dy in -ry..=ry {
-            let span = (rx as f64 * (1.0 - (dy as f64 / ry as f64).powi(2)).sqrt()) as i32;
-            self.raster_rect(x - span, y + dy, 2 * span + 1, 1, color);
-        }
-    }
-
-    fn polygon<const N: usize>(&mut self, vertices: [(i32, i32); N], color: Color) {
-        self.pixel_polygon(vertices.map(|(x, y)| (x * SCALE, y * SCALE)), color);
-    }
-
-    fn pixel_polygon<const N: usize>(&mut self, vertices: [(i32, i32); N], color: Color) {
-        let vertices = vertices.map(|(x, y)| (raster(x), raster(y)));
-        let top = vertices.iter().map(|&(_, y)| y).min().unwrap_or(0).max(0);
-        let bottom = vertices
-            .iter()
-            .map(|&(_, y)| y)
-            .max()
-            .unwrap_or(0)
-            .min(HEIGHT);
-        for row in top..bottom {
-            let mut crossings = [0; N];
-            let mut count = 0;
-            for (index, &(x, y)) in vertices.iter().enumerate() {
-                let (next_x, next_y) = vertices[(index + 1) % N];
-                if (y <= row && row < next_y) || (next_y <= row && row < y) {
-                    crossings[count] = x + (next_x - x) * (row - y) / (next_y - y);
-                    count += 1;
-                }
-            }
-            crossings[..count].sort_unstable();
-            for &[left, right] in crossings[..count].as_chunks::<2>().0 {
-                self.raster_rect(left, row, right - left + 1, 1, color);
-            }
-        }
-    }
-
-    fn pixel_index(x: i32, y: i32) -> Option<usize> {
-        if (0..DESIGN_WIDTH).contains(&x) && (0..DESIGN_HEIGHT).contains(&y) {
-            Some((raster(y) * WIDTH + raster(x)) as usize)
-        } else {
-            None
-        }
-    }
-
-    fn sample(&self, x: i32, y: i32) -> Option<Color> {
-        Self::pixel_index(x, y).map(|index| self.pixels[index])
-    }
-
-    fn shade_pixel(&mut self, x: i32, y: i32, color: Color, alpha: u32) {
-        if let Some(index) = Self::pixel_index(x, y) {
-            self.pixels[index] = mix(self.pixels[index], color, alpha);
-        }
-    }
-
-    fn line(&mut self, x: i32, y: i32, to_x: i32, to_y: i32, color: Color) {
-        self.stroke(
-            x * SCALE,
-            y * SCALE,
-            to_x * SCALE,
-            to_y * SCALE,
-            SCALE,
-            color,
-        );
-    }
-
-    fn stroke(&mut self, mut x: i32, mut y: i32, to_x: i32, to_y: i32, width: i32, color: Color) {
-        let dx = (to_x - x).abs();
-        let dy = -(to_y - y).abs();
-        let step_x = if x < to_x { 1 } else { -1 };
-        let step_y = if y < to_y { 1 } else { -1 };
-        let mut error = dx + dy;
-        loop {
-            self.pixel_rect(x - width / 2, y - width / 2, width, width, color);
-            if (x, y) == (to_x, to_y) {
-                break;
-            }
-            let twice = 2 * error;
-            if twice >= dy {
-                error += dy;
-                x += step_x;
-            }
-            if twice <= dx {
-                error += dx;
-                y += step_y;
-            }
+    fn blend(&mut self, at: world::Point, color: Color, alpha: u32) {
+        if let Some(i) = backdrop::pixel(at) {
+            self.pixels[i] = mix(self.pixels[i], color, alpha);
         }
     }
 }
@@ -314,7 +199,8 @@ impl Canvas {
 pub struct Animation {
     key: Option<(Scene, Light)>,
     background: Canvas,
-    lighting: terrain::LightMap,
+    view: backdrop::View,
+    life: life::Life,
     frame: Canvas,
 }
 
@@ -323,7 +209,8 @@ impl Default for Animation {
         Self {
             key: None,
             background: Canvas::new(),
-            lighting: terrain::LightMap::default(),
+            view: backdrop::View::default(),
+            life: life::Life::default(),
             frame: Canvas::new(),
         }
     }
@@ -343,19 +230,36 @@ impl Animation {
     ) -> &Canvas {
         let light = settings.light.at(moment.hour);
         let key = (settings.scene, light);
-        let palette = scenes::palette(settings.scene, light);
         if self.key != Some(key) {
-            self.lighting = scenes::paint(&mut self.background, settings.scene, palette);
+            self.view
+                .prepare(settings.scene, light, &mut self.background);
             self.key = Some(key);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
-        motion::paint(
+        let seconds = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        let life = self
+            .life
+            .sample(settings.scene, light, settings.weather, seconds);
+        self.view.atmosphere(
             &mut self.frame,
             settings.scene,
-            palette,
+            light,
+            &life,
             seconds,
             settings.weather,
-            &self.lighting,
+        );
+        people::draw(
+            &mut self.frame,
+            &self.background,
+            &self.view,
+            light,
+            &life.people,
+            seconds,
+            settings.scene == Scene::Snow,
         );
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);

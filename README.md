@@ -2,7 +2,9 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron brings small animated, angled top-down pixel-art scenes to your Windows desktop. Each scene has a designed layout. Residents walk stone lanes, woodland trails, farm tracks, and snow-packed footways, stopping for activities and occasional events. The camera looks down over curved banks, rocky shelves, and planted rows. The renderer traces directional light through the terrain, tree canopies, and buildings so their shadows continue across paths and water. At night, windows and lanterns light nearby surfaces, and the optional clock sits directly over the scene. Everything renders locally in Rust.
+Winviron brings four animated, angled top-down pixel-art places to your Windows desktop. Each has a fixed geography, with walkable ground, water, foreground silhouettes, and places residents can use.
+
+In Lantern Town, people fetch goods and replenish stalls as shoppers browse. In Fernwood, they fish, bring wood to camp, or watch the falls. At Bramble Meadow they water, harvest, and carry produce back to the farm. At Snowfall Hollow, they take different routes onto the ice, warm up by the fire, or stop to chat. The simulation picks jobs using the conditions, available destinations, and what each resident was just doing. Water, weather, smoke, and fire move independently.
 
 ![Lantern Town at dusk with amber lights, canal reflections, and the optional clock](docs/lantern-town.webp)
 
@@ -12,10 +14,10 @@ Winviron brings small animated, angled top-down pixel-art scenes to your Windows
 
 | Scene | What you’ll find |
 | --- | --- |
-| **Lantern Town** | An arched canal bridge, flower boxes, a café terrace, and an occasional paper lantern release. |
-| **Fernwood Trail** | A wooded campsite with a spring-fed lily pond, fishing spots, and ducks. |
-| **Bramble Meadow** | A creekside orchard, stone mill, raised crop beds, and a pasture with grazing sheep. |
-| **Snowfall Hollow** | Snowy lodges, a frozen creek crossing, and gusts over the skating pond. |
+| **Lantern Town** | A hillside market, garden gate, and stone bridge over a running stream. |
+| **Fernwood Trail** | A woodland campsite, waterfall, and fishing dock. |
+| **Bramble Meadow** | An orchard, creekside mill, and planted terraces. |
+| **Snowfall Hollow** | An alpine lodge and a trail between the skating pond and campfire. |
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">
@@ -55,7 +57,7 @@ cargo run --release --locked --example render -- town night lantern-town.png 192
 cargo test --locked --all-targets
 ```
 
-The renderer caches each preset’s backdrop, draws activities and effects into a reusable 640 × 360 frame, and scales it with nearest-neighbor sampling. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
+The Rust renderer caches each preset’s backdrop, draws activities and effects into a reusable 640 × 360 frame, and scales it with nearest-neighbor sampling. See the [artwork and navigation notes](assets/README.md) for the artwork source and how scenery is registered with the simulation. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
 
 ## License
 
