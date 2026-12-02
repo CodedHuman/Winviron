@@ -1,7 +1,8 @@
 use super::{
     Canvas, Color, Light, SCALE, Scene, WORLD_HEIGHT as HEIGHT, WORLD_WIDTH as WIDTH,
     buildings::{FARM, LODGES, TOWN},
-    grain, lighting, mix, props,
+    grain, lighting, mix, props, raster,
+    trails::{self, Bed, paths},
 };
 
 pub(super) type Point = (i32, i32);
@@ -75,6 +76,35 @@ pub(super) const TOWN_LAMPS: [Point; 7] = [
 ];
 pub(super) const FOREST_SPRING: Point = (155, 34);
 pub(super) const TOWN_FOUNTAIN: Point = (107, 88);
+pub(super) const TOWN_WALK: [Point; 11] = [
+    (0, 58),
+    (15, 58),
+    (42, 56),
+    (63, 57),
+    (79, 65),
+    (116, 65),
+    (140, 68),
+    (152, 79),
+    (196, 79),
+    (217, 77),
+    (233, 64),
+];
+pub(super) const FOREST_WALK: [Point; 12] = [
+    (10, 146),
+    (16, 129),
+    (23, 118),
+    (39, 110),
+    (61, 112),
+    (77, 108),
+    (94, 98),
+    (96, 83),
+    (94, 67),
+    (81, 54),
+    (63, 27),
+    (51, -2),
+];
+pub(super) const FOREST_DOCKS: [(i32, i32, i32, i32); 2] = [(94, 63, 23, 8), (95, 94, 21, 7)];
+
 pub(super) const FOREST_FIRE: Point = (47, 104);
 pub(super) const FARM_MILL: Point = (105, 37);
 pub(super) const SNOW_FIRE: Point = (91, 96);
@@ -99,26 +129,23 @@ pub(super) fn paint(c: &mut Canvas, scene: Scene, p: Palette) {
 fn ground(c: &mut Canvas, p: Palette, snow: bool) {
     for y in 0..HEIGHT * SCALE {
         for x in 0..WIDTH * SCALE {
-            let broad = lighting::field(x, y, 79);
-            let patch = lighting::field(x + 189, y - 63, 19);
+            let broad = lighting::field(x, y, 91);
+            let patch = lighting::field(x + 189, y - 63, 24);
             let form = (broad * 3 + patch) / 4;
-            let color = if snow {
-                match form {
-                    0..=82 => mix(p.ground, p.shadow, 65),
-                    83..=109 => p.ground,
-                    110..=139 => mix(p.ground, p.grass, 106),
-                    140..=167 => mix(p.ground, p.grass, 189),
-                    _ => p.grass,
-                }
+            let slope = lighting::field(x + 5, y + 4, 91) - broad;
+            let base = mix(
+                p.ground,
+                p.grass,
+                ((form - 53).clamp(0, 158) / 13 * 12) as u32,
+            );
+            let color = if slope < -1 {
+                mix(
+                    base,
+                    p.shadow,
+                    (-slope * if snow { 7 } else { 5 }).min(86) as u32,
+                )
             } else {
-                match form {
-                    0..=77 => mix(p.ground, p.shadow, 108),
-                    78..=102 => mix(p.ground, p.leaf, 56),
-                    103..=125 => p.ground,
-                    126..=148 => mix(p.ground, p.grass, 66),
-                    149..=174 => mix(p.ground, p.grass, 116),
-                    _ => mix(p.ground, p.grass, 167),
-                }
+                mix(base, p.grass, (slope.max(0) * 5).min(53) as u32)
             };
             c.pixel_rect(x, y, 1, 1, color);
         }
@@ -147,121 +174,25 @@ fn ground(c: &mut Canvas, p: Palette, snow: bool) {
     }
 }
 
-fn rounded_route(nodes: &[Point]) -> Vec<Point> {
-    let mut centers = Vec::with_capacity(nodes.len() * 4);
-    centers.push((nodes[0].0 * SCALE, nodes[0].1 * SCALE));
-    for turn in nodes.windows(3) {
-        let [(ax, ay), (bx, by), (cx, cy)] = turn else {
-            unreachable!()
-        };
-        let approach = |x: i32, y: i32| {
-            let dx = x - bx;
-            let dy = y - by;
-            let distance = dx.abs().max(dy.abs()).max(1);
-            let reach = (distance / 3).min(5);
-            (
-                bx * SCALE + dx * reach * SCALE / distance,
-                by * SCALE + dy * reach * SCALE / distance,
-            )
-        };
-        let (ax, ay) = approach(*ax, *ay);
-        let (cx, cy) = approach(*cx, *cy);
-        for t in 0..=4 {
-            let left = 4 - t;
-            centers.push((
-                (ax * left * left + 2 * bx * SCALE * t * left + cx * t * t) / 16,
-                (ay * left * left + 2 * by * SCALE * t * left + cy * t * t) / 16,
-            ));
-        }
-    }
-    let (x, y) = nodes[nodes.len() - 1];
-    centers.push((x * SCALE, y * SCALE));
-    centers
-}
-
-fn road(c: &mut Canvas, centers: &[Point], brush: i32, color: Color) {
-    for pair in centers.windows(2) {
-        let [(x, y), (a, b)] = pair else {
-            unreachable!()
-        };
-        let dx = f64::from(a - x);
-        let dy = f64::from(b - y);
-        let scale = f64::from(brush) / dx.hypot(dy).max(1.0);
-        let sx = (dy * scale).round() as i32;
-        let sy = (-dx * scale).round() as i32;
-        c.pixel_polygon(
-            [
-                (x + sx, y + sy),
-                (a + sx, b + sy),
-                (a - sx, b - sy),
-                (x - sx, y - sy),
-            ],
-            color,
-        );
-        c.pixel_ellipse(*x, *y, brush, brush, color);
-    }
-    let &(x, y) = centers.last().unwrap();
-    c.pixel_ellipse(x, y, brush, brush, color);
-}
-
-fn paths(c: &mut Canvas, routes: &[(&[Point], i32)], p: Palette, stone: bool) {
-    let edge = mix(p.path, p.shadow, 121);
-    let roads: Vec<_> = routes
-        .iter()
-        .map(|&(nodes, radius)| (rounded_route(nodes), radius * SCALE))
-        .collect();
-    for (extra, tint) in [(3, edge), (0, p.path)] {
-        for (centers, radius) in &roads {
-            road(c, centers, radius + extra, tint);
-        }
-    }
-    if stone {
-        paving(c, (0, 0, WIDTH, HEIGHT), p);
-    } else {
-        for y in (0..HEIGHT * SCALE).step_by(4) {
-            for x in (0..WIDTH * SCALE).step_by(7) {
-                let g = grain(x, y);
-                let (px, py) = (x + (g % 7) as i32, y + ((g >> 4) % 4) as i32);
-                if c.sample(px, py) == Some(p.path) && g % 5 < 2 {
-                    let tint = if g.is_multiple_of(2) { p.light } else { edge };
-                    c.pixel_rect(px, py, 1 + (g % 3) as i32, 1, mix(p.path, tint, 50));
-                }
-            }
-        }
-    }
-}
-
-fn paving(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), p: Palette) {
-    let dark = mix(p.path, p.shadow, 89);
-    for row in (y * SCALE..(y + h) * SCALE).step_by(7) {
-        for col in (x * SCALE..(x + w) * SCALE).step_by(13) {
-            let g = grain(col, row);
-            let start = col + row % 3 * 4 + (g % 3) as i32 - 6;
-            let tone = [0xb79989, 0xbeaa9a, 0x9a8791, 0xc7a585, 0x9f938b][(g % 5) as usize];
-            let base = mix(p.path, p.tone(tone), 137);
-            for dy in 0..6 {
-                for dx in 0..11 {
-                    if c.sample(start + dx, row + dy) == Some(p.path) {
-                        let color = match (dx, dy) {
-                            (0 | 10, 0 | 5) => dark,
-                            (_, 0) => mix(base, p.light, 29),
-                            (10, _) | (_, 5) => mix(base, dark, 90),
-                            _ => base,
-                        };
-                        c.pixel_rect(start + dx, row + dy, 1, 1, color);
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn plaza(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, p: Palette) {
-    let rim = mix(p.path, p.shadow, 151);
-    c.rect(x - 1, y - 1, w + 2, h + 2, rim);
-    c.rect(x, y, w, h, p.path);
-    paving(c, (x, y, w, h), p);
-    c.pixel_rect(x * SCALE, y * SCALE, w * SCALE, 1, mix(p.path, p.light, 70));
+    let (left, top) = (raster(x * SCALE), raster(y * SCALE));
+    let (right, bottom) = (raster((x + w) * SCALE), raster((y + h) * SCALE));
+    for py in top..bottom {
+        for px in left..right {
+            let side = (px - left).min(right - 1 - px);
+            let end = (py - top).min(bottom - 1 - py);
+            if side + end < 6 {
+                continue;
+            }
+            let tile = trails::cobble(px, py, p);
+            let color = if side.min(end) < 2 {
+                mix(tile, p.shadow, 90)
+            } else {
+                tile
+            };
+            c.raster_rect(px, py, 1, 1, color);
+        }
+    }
 }
 
 fn tree(c: &mut Canvas, x: i32, y: i32, r: i32, p: Palette, pine: bool, snow: bool) {
@@ -367,16 +298,21 @@ fn flowers(c: &mut Canvas, area: (i32, i32, i32, i32), p: Palette, colors: &[Col
     for row in y..y + h {
         for col in x..x + w {
             let g = grain(col, row);
-            if !g.is_multiple_of(spread) {
+            if !g.is_multiple_of(spread) || lighting::field(col + 73, row + 19, 11) < 111 {
                 continue;
             }
-            let color = p.tone(colors[((g >> 8) as usize) % colors.len()]);
-            let xx = col * SCALE;
-            let yy = row * SCALE;
-            c.pixel_rect(xx + 1, yy - 4, 1, 5, p.leaf);
-            c.pixel_rect(xx - 1, yy - 2, 3, 1, p.grass);
-            c.pixel_ellipse(xx + 1, yy - 5, 3, 2, color);
-            c.pixel_rect(xx + 1, yy - 5, 1, 1, p.light);
+            let stem = mix(p.leaf, p.shadow, 44);
+            for (dx, dy) in [(0, 0), (-3, 2), (4, 2)] {
+                if dx != 0 && (g >> (4 + dx)) & 1 == 0 {
+                    continue;
+                }
+                let color = p.tone(colors[((g >> 8) as usize) % colors.len()]);
+                let xx = col * SCALE + dx;
+                let yy = row * SCALE + dy;
+                c.pixel_rect(xx + 1, yy - 3, 1, 4, stem);
+                c.pixel_rect(xx - 1, yy - 1, 3, 1, p.leaf);
+                c.pixel_rect(xx, yy - 4, 3, 2, color);
+            }
         }
     }
 }
@@ -387,8 +323,21 @@ fn water(c: &mut Canvas, left: i32, right: i32, y: i32, p: Palette, ice: bool) {
     let shoal = mix(p.water, p.tone(if ice { 0xb6d5e4 } else { 0x85a287 }), 139);
     let deep = mix(p.water, p.tone(if ice { 0x567da4 } else { 0x194c5b }), 152);
     let sky = p.tone(if ice { 0xc8dfec } else { 0x9ac5bc });
-    c.pixel_rect(left - 6, y, right - left + 11, 1, bank);
-    c.pixel_rect(left - 3, y, right - left + 5, 1, mix(p.path, p.shadow, 87));
+    for (edge, outward) in [(left, -1), (right - 1, 1)] {
+        let rim = lighting::field(edge * 2, y, 10);
+        for distance in 1..=5 + rim / 74 {
+            let x = edge + outward * distance;
+            if let Some(ground) = c.sample(x, y) {
+                let amount = (161 - distance * 15 + rim / 9).clamp(0, 256) as u32;
+                let material = if ice {
+                    mix(p.ground, p.water, 72)
+                } else {
+                    bank
+                };
+                c.pixel_rect(x, y, 1, 1, mix(ground, material, amount));
+            }
+        }
+    }
     let span = (right - left).max(1);
     let crest = (left + right) / 2 + (y - 202) / 7;
     for x in left..right {
@@ -413,11 +362,13 @@ fn water(c: &mut Canvas, left: i32, right: i32, y: i32, p: Palette, ice: bool) {
 }
 
 fn shore_stones(c: &mut Canvas, left: i32, right: i32, y: i32, p: Palette) {
-    if y % 8 != 0 {
-        return;
-    }
     let g = grain(left, y);
-    for (x, skew) in [(left - 4, -1), (right + 3, 1)] {
+    for (x, skew, phase) in [(left - 4, -1, 1), (right + 3, 1, 6)] {
+        let rhythm = (y + phase).div_euclid(12);
+        let gap = (grain(rhythm, phase) % 5) as i32;
+        if (y + phase).rem_euclid(12) != 3 + gap {
+            continue;
+        }
         let size = 3 + ((g >> (3 + skew)) % 6) as i32;
         let base = p.tone([0x817c73, 0x9b8a75, 0x676c6c][(g % 3) as usize]);
         c.pixel_ellipse(x + skew, y + 2, size, 3, mix(base, p.shadow, 105));
@@ -548,39 +499,15 @@ fn hedge(c: &mut Canvas, (x, y): Point, length: i32, p: Palette) {
     }
 }
 
-fn terrace(c: &mut Canvas, (x, y): Point, width: i32, p: Palette, snow: bool) {
-    let stone = p.tone(if snow { 0xa0b1c1 } else { 0x777961 });
-    let (x, y) = (x * SCALE, y * SCALE);
-    let width = width * SCALE;
-    for dx in 0..width {
-        let wobble = lighting::field((x + dx) * 2, y, 31) / 18;
-        let tail = dx.min(width - dx).min(15);
-        let ledge = y + wobble;
-        let height = (lighting::field(x + dx, y, 41) / 17 + 5).min(tail);
-        let crack = lighting::field((x + dx) * 3, y, 18) < 84;
-        let mid = mix(
-            stone,
-            p.shadow,
-            (lighting::field(x + dx, y, 8) / 26) as u32 * 14,
-        );
-        for dy in 0..height {
-            let color = if dy < 3 {
-                if snow {
-                    p.grass
-                } else {
-                    mix(p.leaf, p.grass, 115)
-                }
-            } else if crack || dy >= height - 2 {
-                mix(stone, p.shadow, 141)
-            } else {
-                mid
-            };
-            c.pixel_rect(x + dx, ledge + dy, 1, 1, color);
-        }
-    }
-}
-
 fn town(c: &mut Canvas, p: Palette) {
+    for plot in [
+        (4, 92, 12, 44),
+        (66, 112, 51, 27),
+        (200, 93, 20, 33),
+        (231, 115, 25, 25),
+    ] {
+        flowers(c, plot, p, &[0xe1a3a8, 0xf2d090, 0xbdb7d7], 19);
+    }
     for (at, span) in [
         ((13, 50), 38),
         ((65, 43), 26),
@@ -614,23 +541,18 @@ fn town(c: &mut Canvas, p: Palette) {
     paths(
         c,
         &[
-            (&[(0, 57), (64, 57), (73, 66), (137, 66), (151, 79)], 6),
-            (
-                &[
-                    (60, 144),
-                    (60, 107),
-                    (76, 95),
-                    (87, 90),
-                    (136, 90),
-                    (151, 79),
-                ],
-                5,
-            ),
-            (&[(199, 79), (218, 79), (236, 62), (256, 62)], 5),
-            (&[(218, 79), (223, 109), (256, 121)], 4),
+            (&TOWN_WALK, 5),
+            (&[(233, 64), (245, 61), (257, 63)], 4),
+            (&[(60, 146), (60, 121), (63, 106), (77, 95), (97, 92)], 4),
+            (&[(217, 77), (220, 87), (221, 100), (232, 102)], 3),
+            (&[(33, 43), (34, 58)], 2),
+            (&[(76, 39), (71, 54), (70, 60)], 2),
+            (&[(120, 47), (120, 65)], 2),
+            (&[(220, 47), (230, 56), (233, 64)], 2),
+            (&[(33, 125), (47, 126), (60, 125)], 2),
         ],
         p,
-        true,
+        Bed::Cobble,
     );
     plaza(c, 76, 66, 66, 36, p);
     let mut trees = [
@@ -672,9 +594,6 @@ fn town(c: &mut Canvas, p: Palette) {
     for (x, y, r) in trees {
         tree(c, x, y, r, p, false, false);
     }
-    for (x, y) in [(27, 84), (36, 82), (95, 126), (105, 128), (218, 127)] {
-        props::planter(c, (x, y), 7, 0xe7a98d, p);
-    }
     props::bench(c, (211, 85), p, false);
     stalls(c, 80, 69, 0xaf687d, p);
     stalls(c, 109, 69, 0x5f998d, p);
@@ -715,44 +634,23 @@ fn town(c: &mut Canvas, p: Palette) {
     for (x, y) in TOWN_LAMPS {
         lamp(c, (x, y), p);
     }
-    for plot in [
-        (4, 92, 12, 44),
-        (66, 112, 51, 27),
-        (200, 93, 20, 33),
-        (231, 115, 25, 25),
-    ] {
-        flowers(c, plot, p, &[0xe1a3a8, 0xf2d090, 0xbdb7d7], 19);
-    }
-    for y in [25, 41, 105, 124] {
-        let x = canal_center(f64::from(y)) as i32 - 15;
-        c.pixel_rect(x * SCALE - 3, y * SCALE, 4, 6, p.tone(0x7c6354));
-        c.pixel_rect(x * SCALE + 6, (y + 2) * SCALE, 8, 1, p.grass);
-    }
 }
 
 fn forest(c: &mut Canvas, p: Palette) {
-    for (at, span) in [
-        ((100, 26), 98),
-        ((118, 22), 59),
-        ((212, 66), 36),
-        ((127, 117), 75),
-        ((9, 57), 38),
-    ] {
-        terrace(c, at, span, p, false);
-    }
+    flowers(c, (9, 78, 70, 27), p, &[0xe7bc8b, 0xcaa6bc, 0xddd4a0], 26);
+    flowers(c, (204, 43, 29, 45), p, &[0xe0a793, 0xe7da9d], 24);
+    paths(
+        c,
+        &[
+            (&FOREST_WALK, 3),
+            (&[(94, 67), (101, 67)], 3),
+            (&[(94, 98), (101, 98)], 3),
+            (&[(39, 110), (44, 106), (47, 105)], 2),
+        ],
+        p,
+        Bed::Woodland,
+    );
     lake(c, (156, 67), (60, 43), p, false);
-    let winding = [
-        (9, 143),
-        (19, 120),
-        (37, 110),
-        (75, 109),
-        (96, 98),
-        (99, 66),
-        (82, 47),
-        (65, 30),
-        (52, 0),
-    ];
-    paths(c, &[(&winding, 5)], p, false);
     let mut trees = [
         (8, 25, 18),
         (28, 20, 14),
@@ -778,16 +676,22 @@ fn forest(c: &mut Canvas, p: Palette) {
         (27, 48, 12),
         (33, 65, 8),
         (63, 44, 7),
-        (69, 82, 8),
-        (109, 38, 10),
+        (65, 80, 8),
+        (115, 38, 9),
         (122, 112, 10),
         (232, 79, 11),
         (204, 117, 8),
     ];
     trees.sort_unstable_by_key(|&(_, y, _)| y);
     grove_shadows(c, &trees, p);
-    pier(c, (94, 61, 21, 9), p);
-    pier(c, (96, 93, 17, 8), p);
+    for (x, y, w, h) in FOREST_DOCKS {
+        for (dx, dy) in [(-6, 0), (-3, 0), (-2, 2)] {
+            let (xx, yy) = ((x + dx) * SCALE, (y + h / 2 + dy) * SCALE);
+            c.pixel_ellipse(xx, yy + 1, 4, 2, mix(p.path, p.shadow, 93));
+            c.pixel_rect(xx - 2, yy - 1, 5, 1, mix(p.path, p.grass, 49));
+        }
+        pier(c, (x, y, w, h), p);
+    }
     for (x, y, r) in trees {
         tree(c, x, y, r, p, (x + y) % 3 != 0, false);
     }
@@ -870,9 +774,7 @@ fn forest(c: &mut Canvas, p: Palette) {
     }
     props::woodpile(c, (61, 98), p, false);
     campsite(c, FOREST_FIRE, p);
-    flowers(c, (18, 73, 65, 23), p, &[0xe4b68b, 0xcaa6bc, 0xddd4a0], 21);
-    flowers(c, (203, 47, 30, 36), p, &[0xedb6a4, 0xe7da9d], 26);
-    for (x, y) in [(29, 85), (70, 121), (94, 119), (215, 50), (220, 87)] {
+    for (x, y) in [(22, 91), (70, 121), (94, 119), (221, 50), (220, 87)] {
         c.ellipse(x, y + 2, 4, 2, p.shadow);
         c.rect(x, y - 1, 1, 4, p.tone(0xdac2a4));
         c.ellipse(x, y - 2, 3, 2, p.tone(0xc47b69));
@@ -900,34 +802,19 @@ fn fence(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, p: Palette) {
 }
 
 fn meadow(c: &mut Canvas, p: Palette) {
-    for (at, span) in [
-        ((1, 14), 109),
-        ((153, 6), 87),
-        ((4, 62), 32),
-        ((59, 82), 46),
-        ((197, 67), 53),
+    for plot in [
+        (5, 45, 26, 60),
+        (63, 4, 22, 13),
+        (58, 87, 15, 53),
+        (128, 126, 28, 18),
+        (176, 130, 62, 14),
     ] {
-        terrace(c, at, span, p, false);
+        flowers(c, plot, p, &[0xe4b97c, 0xe7a1ae, 0xf2dfad, 0xb6a7cf], 16);
     }
-    c.polygon(
-        [
-            (0, 91),
-            (61, 85),
-            (113, 113),
-            (165, 109),
-            (209, 95),
-            (256, 109),
-            (256, 144),
-            (0, 144),
-        ],
-        mix(p.ground, p.grass, 92),
-    );
-    for (at, span) in [((1, 100), 32), ((30, 118), 34), ((131, 137), 65)] {
-        terrace(c, at, span, p, false);
-    }
+    lake(c, (24, 116), (8, 7), p, false);
     for py in 116 * SCALE..HEIGHT * SCALE {
         let along = f64::from(py) / f64::from(SCALE) - 116.0;
-        let center = (28.0 - along * 0.88 + (along * 0.24).sin() * 3.0) * f64::from(SCALE);
+        let center = (25.0 - along * 0.78 + (along * 0.24).sin() * 3.0) * f64::from(SCALE);
         water(c, center as i32 - 13, center as i32 + 13, py, p, false);
     }
     for (x, y, size) in [(24, 120, 3), (22, 124, 3), (20, 128, 4)] {
@@ -939,19 +826,48 @@ fn meadow(c: &mut Canvas, p: Palette) {
         &[
             (
                 &[
-                    (131, 0),
-                    (128, 48),
-                    (116, 67),
-                    (68, 74),
-                    (48, 90),
-                    (46, 144),
+                    (132, -2),
+                    (129, 24),
+                    (130, 45),
+                    (119, 61),
+                    (106, 68),
+                    (81, 70),
+                    (63, 76),
+                    (51, 88),
+                    (48, 107),
+                    (47, 124),
+                    (46, 145),
                 ],
-                5,
+                4,
             ),
-            (&[(116, 67), (156, 76), (195, 82), (256, 72)], 4),
+            (
+                &[
+                    (106, 68),
+                    (131, 69),
+                    (157, 77),
+                    (192, 81),
+                    (218, 78),
+                    (258, 71),
+                ],
+                4,
+            ),
+            (&[(59, 56), (61, 65), (63, 76)], 2),
+            (&[(105, 51), (106, 68)], 2),
+            (
+                &[
+                    (117, 63),
+                    (135, 57),
+                    (167, 59),
+                    (192, 61),
+                    (203, 67),
+                    (204, 79),
+                ],
+                2,
+            ),
+            (&[(222, 78), (222, 94)], 2),
         ],
         p,
-        false,
+        Bed::Farm,
     );
     for (family, (x, y, w, h)) in [
         (151, 13, 49, 42),
@@ -996,7 +912,7 @@ fn meadow(c: &mut Canvas, p: Palette) {
     FARM.draw(c, p);
     let (mx, my) = FARM_MILL;
     let stone = p.tone(0xd5ba90);
-    c.ellipse(mx + 2, my + 14, 12, 5, p.shadow);
+
     c.polygon(
         [
             (mx - 7, my - 1),
@@ -1033,13 +949,13 @@ fn meadow(c: &mut Canvas, p: Palette) {
     c.rect(mx - 2, my + 8, 4, 7, p.tone(0x856553));
     props::planter(c, (44, 54), 12, 0xd8a490, p);
     props::woodpile(c, (30, 48), p, false);
-    props::bench(c, (70, 58), p, false);
+    props::bench(c, (73, 56), p, false);
     for (at, produce) in [
         ((29, 68), 0xe4bd66),
         ((35, 71), 0xd38b6a),
         ((156, 58), 0xc59cb8),
         ((166, 59), 0xd08a70),
-        ((207, 88), 0xcda56e),
+        ((211, 89), 0xcda56e),
     ] {
         props::crate_of(c, at, produce, p);
     }
@@ -1051,19 +967,16 @@ fn meadow(c: &mut Canvas, p: Palette) {
     c.rect(wx + 5, wy - 5, 2, 6, p.tone(0x876c53));
     c.rect(wx - 7, wy - 6, 15, 2, p.tone(0xb59367));
     fence(c, 194, 93, 57, 37, p);
-    hedge(c, (169, 62), 57, p);
+    let gate = p.tone(0xb2916d);
+    c.rect(217, 89, 2, 7, p.tone(0x72594d));
+    c.rect(227, 89, 2, 7, p.tone(0x72594d));
+    c.rect(219, 90, 8, 4, gate);
+    c.pixel_rect(219 * SCALE, 91 * SCALE + 1, 8 * SCALE, 1, p.tone(0x72594d));
+    c.line(219, 94, 226, 90, p.tone(0xd3b18a));
+    hedge(c, (207, 64), 30, p);
     hedge(c, (207, 135), 26, p);
     for (x, y, r) in trees {
         tree(c, x, y, r, p, false, false);
-    }
-    for plot in [
-        (5, 45, 26, 60),
-        (63, 4, 22, 13),
-        (58, 87, 15, 53),
-        (128, 126, 28, 18),
-        (176, 130, 62, 14),
-    ] {
-        flowers(c, plot, p, &[0xe4b97c, 0xe7a1ae, 0xf2dfad, 0xb6a7cf], 16);
     }
 }
 
@@ -1080,16 +993,45 @@ fn campsite(c: &mut Canvas, (x, y): Point, p: Palette) {
 }
 
 fn snow(c: &mut Canvas, p: Palette) {
-    for (at, span) in [
-        ((109, 40), 67),
-        ((184, 49), 64),
-        ((3, 61), 87),
-        ((7, 121), 60),
-        ((107, 131), 128),
-        ((226, 76), 30),
-    ] {
-        terrace(c, at, span, p, true);
-    }
+    paths(
+        c,
+        &[
+            (
+                &[
+                    (0, 107),
+                    (22, 98),
+                    (44, 83),
+                    (65, 76),
+                    (89, 75),
+                    (103, 83),
+                    (112, 103),
+                    (123, 123),
+                    (147, 133),
+                    (190, 136),
+                    (227, 132),
+                    (257, 131),
+                ],
+                4,
+            ),
+            (&[(65, 76), (61, 58)], 3),
+            (
+                &[
+                    (94, 77),
+                    (101, 65),
+                    (121, 49),
+                    (156, 43),
+                    (185, 43),
+                    (208, 50),
+                    (230, 53),
+                    (245, 53),
+                ],
+                3,
+            ),
+            (&[(214, 47), (215, 53)], 2),
+        ],
+        p,
+        Bed::Snow,
+    );
     lake(c, (170, 91), (55, 37), p, true);
     let tint = mix(p.water, p.grass, 128);
     for crack in [
@@ -1105,27 +1047,6 @@ fn snow(c: &mut Canvas, p: Palette) {
             c.stroke(x * SCALE, y * SCALE, a * SCALE, b * SCALE, 1, tint);
         }
     }
-    paths(
-        c,
-        &[
-            (
-                &[
-                    (0, 108),
-                    (40, 83),
-                    (67, 76),
-                    (96, 78),
-                    (111, 105),
-                    (130, 128),
-                    (256, 131),
-                ],
-                4,
-            ),
-            (&[(67, 76), (64, 64)], 4),
-            (&[(96, 78), (121, 46), (165, 43), (217, 54), (243, 55)], 4),
-        ],
-        p,
-        false,
-    );
     let mut trees = [
         (8, 27, 18),
         (19, 44, 14),
@@ -1163,11 +1084,11 @@ fn snow(c: &mut Canvas, p: Palette) {
         (22, 63, 7),
         (26, 115, 7),
         (64, 100, 5),
-        (108, 62, 5),
+        (112, 57, 4),
         (132, 52, 6),
         (194, 124, 6),
         (226, 116, 5),
-        (210, 58, 5),
+        (230, 63, 4),
     ] {
         props::rock(c, (x, y), radius, p, true);
     }
@@ -1176,16 +1097,28 @@ fn snow(c: &mut Canvas, p: Palette) {
     props::bench(c, (81, 102), p, true);
     props::bench(c, (212, 124), p, true);
     props::bunting(c, (130, 48), 41, p);
-    let track = mix(p.path, p.shadow, 71);
-    for step in 0..9 {
-        let x = (133 + step * 2) * SCALE;
-        let y = (118 + step) * SCALE;
-        c.pixel_ellipse(x, y + (step % 2) * 3, 2, 1, track);
+    let track = mix(p.path, p.shadow, 81);
+    for (x, y, dx) in [
+        (89, 77, 1),
+        (93, 80, 2),
+        (96, 83, 1),
+        (96, 86, -1),
+        (94, 89, 1),
+        (94, 92, -1),
+        (132, 128, 1),
+        (135, 130, 1),
+        (138, 131, 1),
+        (141, 132, 1),
+        (144, 133, 1),
+    ] {
+        let (xx, yy) = (x * SCALE + dx, y * SCALE);
+        c.pixel_ellipse(xx, yy, 3, 2, track);
+        c.pixel_rect(xx - 1, yy + 2, 3, 1, mix(p.path, p.grass, 140));
     }
     campsite(c, SNOW_FIRE, p);
     let x = 99;
     let y = 57;
-    c.ellipse(x, y + 2, 5, 2, p.shadow);
+    lighting::shadow(c, (x, y + 2), (4, 2), 6, p.lighting, true);
     c.ellipse(x, y, 4, 3, p.grass);
     c.ellipse(x, y - 4, 3, 2, p.grass);
     c.rect(x - 3, y - 6, 6, 1, p.shadow);

@@ -14,12 +14,13 @@ use windows_sys::Win32::{
 use winviron::art::{Canvas, Light, Moment, Scene, Settings, Viewport, render};
 
 use super::{live, wallpaper::wide};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 pub const SIZE: (i32, i32) = (1120, 716);
-const PREVIEW: (i32, i32, i32, i32) = (292, 94, 800, 450);
-const FOOTER: (i32, i32, i32, i32) = (292, 675, 800, 36);
 pub const SCENE: usize = 100;
 pub const LIGHT: usize = 110;
+const SCENE_LAST: usize = SCENE + Scene::ALL.len() - 1;
+const LIGHT_LAST: usize = LIGHT + Light::ALL.len() - 1;
 pub const WEATHER: usize = 120;
 pub const CLOCK: usize = 121;
 pub const ANIMATE: usize = 122;
@@ -28,22 +29,83 @@ pub const APPLY: usize = 130;
 pub const EXPORT: usize = 131;
 pub const HIDE: usize = 132;
 
-const BG: u32 = 0x171e23;
-const RAIL: u32 = 0x1d2629;
-const PANEL: u32 = 0x253136;
-const BORDER: u32 = 0x354448;
-const PICKED: u32 = 0x344842;
-const TEXT: u32 = 0xf2efe7;
-const MUTED: u32 = 0xb6c2bc;
-const ACCENT: u32 = 0xd4e5ad;
-const DARK: u32 = 0x213425;
+const BG: u32 = 0x141a21;
+const PANEL: u32 = 0x1c252d;
+const SURFACE: u32 = 0x242f37;
+const BORDER: u32 = 0x3a4952;
+const PICKED: u32 = 0x314c46;
+const TEXT: u32 = 0xf6f1e7;
+const MUTED: u32 = 0xafbdc3;
+const ACCENT: u32 = 0xc4e3bb;
+const DARK: u32 = 0x1b3228;
+const GUTTER: i32 = 24;
+const INSPECTOR: i32 = 258;
+const MIN_CONTENT: (i32, i32) = (900, 590);
+const TOGGLES: [(usize, &str, &str); 4] = [
+    (WEATHER, "Weather", "Weather effects"),
+    (CLOCK, "Clock", "Show the time and date"),
+    (ANIMATE, "Live wallpaper", "Animate on the desktop"),
+    (REFRESH, "Refresh still", "Keep still images up to date"),
+];
 
 type Area = (i32, i32, i32, i32);
+
+struct Layout {
+    preview: Area,
+    panel: Area,
+    scenes: Area,
+    status: Area,
+}
+
+impl Layout {
+    fn new(width: i32, height: i32) -> Self {
+        let panel_x = width - GUTTER - INSPECTOR;
+        let gallery_w = panel_x - 2 * GUTTER;
+        let max_h = height - 246;
+        let preview_w = gallery_w.min(max_h * 16 / 9);
+        let preview_h = preview_w * 9 / 16;
+        Self {
+            preview: (
+                GUTTER + (gallery_w - preview_w) / 2,
+                111,
+                preview_w,
+                preview_h,
+            ),
+            panel: (panel_x, GUTTER, INSPECTOR, height - 2 * GUTTER),
+            scenes: (GUTTER, 157 + preview_h, gallery_w, 81),
+            status: (panel_x + 16, height - 186, INSPECTOR - 32, 58),
+        }
+    }
+
+    fn control(&self, id: usize) -> Area {
+        let (x, _, w, h) = self.panel;
+        let inside = w - 28;
+        let bottom = h + GUTTER;
+        match id {
+            SCENE..=SCENE_LAST => {
+                let (x, y, w, h) = self.scenes;
+                let i = (id - SCENE) as i32;
+                let size = (w - 3 * 8) / 4;
+                (x + i * (size + 8), y, size, h)
+            }
+            LIGHT..=LIGHT_LAST => (
+                x + 14 + (id - LIGHT) as i32 * (inside / 4),
+                117,
+                inside / 4,
+                34,
+            ),
+            WEATHER..=REFRESH => (x + 14, 202 + (id - WEATHER) as i32 * 47, inside, 44),
+            APPLY => (x + 14, bottom - 101, inside, 43),
+            EXPORT => (x + 14, bottom - 48, (inside - 8) / 2, 34),
+            HIDE => (x + 14 + (inside + 8) / 2, bottom - 48, (inside - 8) / 2, 34),
+            _ => unreachable!("only defined buttons have a layout"),
+        }
+    }
+}
 
 struct Control {
     id: usize,
     window: HWND,
-    area: Area,
     label: &'static str,
 }
 
@@ -56,9 +118,9 @@ pub struct Studio {
     heading: HFONT,
     brand: HFONT,
     status: RefCell<String>,
+    layout: Layout,
+    dpi: f64,
     scale: f64,
-    x: i32,
-    y: i32,
 }
 
 pub fn scene_for(id: usize) -> Option<Scene> {
@@ -94,13 +156,13 @@ impl Studio {
             heading: null_mut(),
             brand: null_mut(),
             status: RefCell::new(String::new()),
+            layout: Layout::new(SIZE.0, SIZE.1),
+            dpi: f64::from(unsafe { GetDpiForWindow(window) }.max(96)) / 96.0,
             scale,
-            x: 0,
-            y: 0,
         };
         studio.make_fonts();
-        let mut add = |id, label, area| {
-            let rect = studio.rect(area);
+        let mut add = |id, label| {
+            let rect = studio.rect(studio.layout.control(id));
             let control = unsafe {
                 CreateWindowExW(
                     0,
@@ -120,27 +182,24 @@ impl Studio {
             studio.controls.push(Control {
                 id,
                 window: control,
-                area,
                 label,
             });
         };
         for (i, scene) in Scene::ALL.into_iter().enumerate() {
-            add(SCENE + i, scene.name(), (16, 128 + i as i32 * 78, 234, 66));
+            add(SCENE + i, scene.name());
         }
         for (i, label) in ["Local", "Day", "Dusk", "Night"].into_iter().enumerate() {
-            add(LIGHT + i, label, (292 + i as i32 * 65, 584, 61, 34));
+            add(LIGHT + i, label);
         }
-        for (id, label, x, width) in [
-            (WEATHER, "Weather", 574, 105),
-            (CLOCK, "Clock", 687, 92),
-            (ANIMATE, "Live wallpaper", 787, 151),
-            (REFRESH, "Refresh still", 946, 146),
-        ] {
-            add(id, label, (x, 584, width, 34));
+        for (id, label, _) in TOGGLES {
+            add(id, label);
         }
-        add(EXPORT, "Save PNG…", (695, 629, 104, 36));
-        add(HIDE, "Hide to tray", (807, 629, 112, 36));
-        add(APPLY, "Apply wallpaper", (927, 629, 165, 36));
+        add(APPLY, "Apply wallpaper");
+        add(EXPORT, "Save PNG…");
+        add(HIDE, "Hide to tray");
+        let mut client = RECT::default();
+        unsafe { GetClientRect(window, &mut client) };
+        studio.resize(client);
         studio
     }
 
@@ -154,16 +213,18 @@ impl Studio {
     pub fn resize(&mut self, client: RECT) {
         let width = client.right.max(1);
         let height = client.bottom.max(1);
-        let scale =
-            (f64::from(width) / f64::from(SIZE.0)).min(f64::from(height) / f64::from(SIZE.1));
+        let scale = self
+            .dpi
+            .min(f64::from(width) / f64::from(MIN_CONTENT.0))
+            .min(f64::from(height) / f64::from(MIN_CONTENT.1));
         if (self.scale - scale).abs() > 0.002 {
             self.scale = scale;
             self.make_fonts();
         }
-        self.x = (width - self.px(SIZE.0)) / 2;
-        self.y = (height - self.px(SIZE.1)) / 2;
+        let logical = |pixels| (f64::from(pixels) / self.scale).round() as i32;
+        self.layout = Layout::new(logical(width), logical(height));
         for control in &self.controls {
-            let rect = self.rect(control.area);
+            let rect = self.rect(self.layout.control(control.id));
             unsafe {
                 MoveWindow(
                     control.window,
@@ -195,7 +256,7 @@ impl Studio {
     }
 
     pub fn preview(&self) -> RECT {
-        self.rect(PREVIEW)
+        self.rect(self.layout.preview)
     }
 
     pub fn status(&self, window: HWND, message: &str) {
@@ -203,7 +264,7 @@ impl Studio {
         if *status != message {
             *status = message.to_owned();
             unsafe {
-                InvalidateRect(window, &self.rect(FOOTER), 0);
+                InvalidateRect(window, &self.rect(self.layout.status), 0);
             }
         }
     }
@@ -214,10 +275,10 @@ impl Studio {
 
     fn rect(&self, (x, y, w, h): Area) -> RECT {
         RECT {
-            left: self.x + self.px(x),
-            top: self.y + self.px(y),
-            right: self.x + self.px(x + w),
-            bottom: self.y + self.px(y + h),
+            left: self.px(x),
+            top: self.px(y),
+            right: self.px(x + w),
+            bottom: self.px(y + h),
         }
     }
 
@@ -251,8 +312,8 @@ impl Studio {
         self.small = make(12, 450, "Segoe UI");
         self.body = make(14, 400, "Segoe UI");
         self.strong = make(14, 650, "Segoe UI");
-        self.heading = make(32, 650, "Segoe UI");
-        self.brand = make(25, 650, "Segoe UI");
+        self.heading = make(35, 650, "Segoe UI");
+        self.brand = make(19, 650, "Segoe UI");
     }
 
     pub fn paint(&self, dc: HDC, invalid: RECT, settings: Settings, frame: &Canvas) {
@@ -263,10 +324,10 @@ impl Studio {
             && invalid.bottom <= preview.bottom;
         if !preview_only {
             fill(dc, &invalid, BG);
-            fill(dc, &self.rect((0, 0, 267, SIZE.1)), RAIL);
-            fill(dc, &self.rect((266, 0, 1, SIZE.1)), BORDER);
-            fill(dc, &self.rect((20, 25, 38, 38)), PICKED);
-            for (x, y, w, h) in [(28, 45, 22, 4), (33, 37, 12, 9), (37, 33, 5, 5)] {
+            let (panel_x, _, panel_w, _) = self.layout.panel;
+            rounded(dc, self.rect(self.layout.panel), PANEL, BORDER, self.px(16));
+            rounded(dc, self.rect((24, 19, 29, 29)), PICKED, PICKED, self.px(8));
+            for (x, y, w, h) in [(30, 37, 16, 3), (34, 31, 9, 6), (36, 26, 4, 6)] {
                 fill(dc, &self.rect((x, y, w, h)), ACCENT);
             }
             text(
@@ -274,24 +335,15 @@ impl Studio {
                 self.brand,
                 TEXT,
                 "Winviron",
-                self.rect((69, 26, 166, 34)),
+                self.rect((63, 17, 230, 32)),
                 DT_LEFT,
             );
-            text(
-                dc,
-                self.small,
-                MUTED,
-                "SCENE LIBRARY",
-                self.rect((22, 100, 190, 20)),
-                DT_LEFT,
-            );
-
             text(
                 dc,
                 self.heading,
                 TEXT,
                 settings.scene.name(),
-                self.rect((292, 17, 760, 47)),
+                self.rect((24, 52, panel_x - 48, 37)),
                 DT_LEFT,
             );
             text(
@@ -299,35 +351,64 @@ impl Studio {
                 self.body,
                 MUTED,
                 settings.scene.description(),
-                self.rect((293, 65, 780, 20)),
+                self.rect((26, 90, panel_x - 48, 16)),
                 DT_LEFT,
             );
-            fill(dc, &self.rect((290, 92, 804, 454)), BORDER);
+            let (x, y, w, h) = self.layout.preview;
+            fill(dc, &self.rect((x - 1, y - 1, w + 2, h + 2)), BORDER);
+            let (_, cards_y, _, _) = self.layout.scenes;
+            text(
+                dc,
+                self.strong,
+                TEXT,
+                "Scenes",
+                self.rect((24, cards_y - 32, 180, 23)),
+                DT_LEFT,
+            );
+            text(
+                dc,
+                self.brand,
+                TEXT,
+                "Wallpaper",
+                self.rect((panel_x + 15, 43, panel_w - 30, 28)),
+                DT_LEFT,
+            );
             text(
                 dc,
                 self.strong,
                 TEXT,
                 "Lighting",
-                self.rect((292, 558, 255, 20)),
+                self.rect((panel_x + 15, 90, panel_w - 30, 21)),
                 DT_LEFT,
             );
+            let group = self.layout.control(LIGHT);
+            rounded(
+                dc,
+                self.rect((group.0, group.1, group.2 * 4, group.3)),
+                BG,
+                BORDER,
+                self.px(8),
+            );
+            fill(dc, &self.rect((panel_x + 15, 168, panel_w - 30, 1)), BORDER);
             text(
                 dc,
                 self.strong,
                 TEXT,
-                "Wallpaper settings",
-                self.rect((574, 558, 400, 20)),
+                "Options",
+                self.rect((panel_x + 15, 177, panel_w - 30, 20)),
                 DT_LEFT,
             );
-            fill(dc, &self.rect((292, 672, 800, 1)), BORDER);
-            text(
-                dc,
-                self.body,
-                MUTED,
-                self.status.borrow().as_str(),
-                self.rect(FOOTER),
-                DT_LEFT | DT_WORDBREAK,
-            );
+            let status = self.status.borrow();
+            if !status.is_empty() {
+                text(
+                    dc,
+                    self.small,
+                    MUTED,
+                    &status,
+                    self.rect(self.layout.status),
+                    DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL,
+                );
+            }
         }
         live::blit(dc, frame, preview, Viewport::FULL);
     }
@@ -346,81 +427,118 @@ impl Studio {
         let selected = scene.is_some_and(|s| s == settings.scene)
             || light_for(id).is_some_and(|l| l == settings.light);
         let primary = id == APPLY;
-        let outline = if focused || selected { ACCENT } else { BORDER };
-        let body = match (disabled, primary, selected, pressed) {
-            (true, _, _, _) => RAIL,
-            (_, true, _, true) => 0xbacb95,
-            (_, true, _, _) => ACCENT,
-            (_, _, true, _) => PICKED,
-            (_, _, _, true) => BORDER,
-            _ => PANEL,
-        };
-        fill(dc, &r, outline);
-        let inset = self.px(1).max(1);
-        fill(
-            dc,
-            &RECT {
-                left: r.left + inset,
-                top: r.top + inset,
-                right: r.right - inset,
-                bottom: r.bottom - inset,
-            },
-            body,
-        );
+        let light = light_for(id).is_some();
+        let toggle = Self::checked(settings, id);
+        let radius = self.px(9).max(2);
         let local = |(x, y, w, h): Area| RECT {
             left: r.left + self.px(x),
             top: r.top + self.px(y),
             right: r.left + self.px(x + w),
             bottom: r.top + self.px(y + h),
         };
+        fill(dc, &r, if scene.is_some() { BG } else { PANEL });
         if let Some(scene) = scene {
             let index = id - SCENE;
-            let tag = [
-                "Canal market",
-                "Woodland pond",
-                "Working farm",
-                "Frozen lodge",
-            ][index];
+            rounded(
+                dc,
+                r,
+                if selected { PICKED } else { PANEL },
+                if selected || focused { ACCENT } else { BORDER },
+                radius,
+            );
+            let sw = self.layout.control(id).2;
+            let thumbnail = local((4, 4, sw - 8, 49));
             live::blit(
                 dc,
                 &self.thumbnails[index],
-                local((8, 11, 78, 44)),
-                Viewport::FULL,
+                thumbnail,
+                Viewport::cover((sw - 8) as u32, 49),
             );
+            if selected {
+                fill(dc, &local((4, 54, 2, 20)), ACCENT);
+            }
             text(
                 dc,
                 self.strong,
                 TEXT,
                 scene.name(),
-                local((97, 14, 132, 23)),
+                local((12, 56, sw - 22, 18)),
+                DT_LEFT,
+            );
+        } else if let Some(on) = toggle {
+            let (_, _, hint) = TOGGLES[id - WEATHER];
+            let w = self.layout.control(id).2;
+            if focused || pressed {
+                rounded(
+                    dc,
+                    r,
+                    SURFACE,
+                    if focused { ACCENT } else { BORDER },
+                    radius,
+                );
+            }
+            text(
+                dc,
+                self.strong,
+                TEXT,
+                control.label,
+                local((7, 6, w - 65, 17)),
                 DT_LEFT,
             );
             text(
                 dc,
                 self.small,
                 MUTED,
-                tag,
-                local((97, 37, 132, 18)),
+                hint,
+                local((7, 24, w - 14, 15)),
                 DT_LEFT,
             );
-        } else if let Some(on) = Self::checked(settings, id) {
-            let track = local((8, 10, 26, 14));
-            fill(dc, &track, if on { ACCENT } else { BORDER });
-            fill(
+            let track = local((w - 44, 9, 35, 18));
+            rounded(
                 dc,
-                &local((if on { 23 } else { 10 }, 12, 9, 10)),
-                if on { DARK } else { MUTED },
+                track,
+                if on { PICKED } else { BG },
+                if on { ACCENT } else { BORDER },
+                self.px(18),
             );
-            let content = RECT {
-                left: self.px(43),
-                right: r.right - self.px(5),
-                ..r
-            };
-            text(dc, self.body, TEXT, control.label, content, DT_LEFT);
+            let thumb = local((w - if on { 25 } else { 40 }, 12, 12, 12));
+            rounded(
+                dc,
+                thumb,
+                if on { ACCENT } else { MUTED },
+                if on { ACCENT } else { MUTED },
+                self.px(12),
+            );
         } else {
+            let body = match (disabled, primary, selected, pressed) {
+                (true, _, _, _) => SURFACE,
+                (_, true, _, true) => 0xa6c7a1,
+                (_, true, _, _) => ACCENT,
+                (_, _, true, _) => PICKED,
+                (_, _, _, true) => BORDER,
+                (_, _, _, _) if light => BG,
+                _ => SURFACE,
+            };
+            rounded(
+                dc,
+                r,
+                body,
+                if focused {
+                    if primary { 0x63876f } else { ACCENT }
+                } else if primary || light && !selected {
+                    body
+                } else {
+                    BORDER
+                },
+                radius,
+            );
             text(
                 dc,
-                if primary { self.strong } else { self.body },
+                if primary || selected {
+                    self.strong
+                } else {
+                    self.body
+                },
                 if disabled {
                     MUTED
                 } else if primary {
@@ -466,6 +584,18 @@ fn fill(dc: HDC, rect: &RECT, color: u32) {
     unsafe {
         SetDCBrushColor(dc, bgr(color));
         FillRect(dc, rect, GetStockObject(DC_BRUSH));
+    }
+}
+
+fn rounded(dc: HDC, r: RECT, color: u32, border: u32, radius: i32) {
+    unsafe {
+        let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+        let pen = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, bgr(color));
+        SetDCPenColor(dc, bgr(border));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        SelectObject(dc, pen);
+        SelectObject(dc, brush);
     }
 }
 
@@ -516,13 +646,6 @@ mod tests {
             );
             assert!(!parent.is_null());
             let mut studio = Studio::new(parent, instance, 1.0);
-            let client = RECT {
-                left: 0,
-                top: 0,
-                right: 840,
-                bottom: 540,
-            };
-            studio.resize(client);
             let settings = Settings {
                 scene: Scene::Snow,
                 light: Light::Dusk,
@@ -538,17 +661,43 @@ mod tests {
             assert_eq!(read_name(SCENE + 3), "Snowfall Hollow, selected");
             assert_eq!(read_name(LIGHT + 2), "Dusk, selected");
             assert_eq!(read_name(CLOCK), "Clock, on");
-            for control in &studio.controls {
-                let mut bounds = RECT::default();
-                assert_ne!(GetWindowRect(control.window, &mut bounds), 0);
-                MapWindowPoints(
-                    null_mut(),
-                    parent,
-                    std::ptr::from_mut(&mut bounds).cast(),
-                    2,
-                );
-                assert!(bounds.left >= 0 && bounds.top >= 0);
-                assert!(bounds.right <= client.right && bounds.bottom <= client.bottom);
+            for (width, height) in [(680, 420), (840, 540), SIZE, (1420, 840)] {
+                let client = RECT {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                };
+                studio.resize(client);
+                let preview = studio.preview();
+                let error = (9 * (preview.right - preview.left)
+                    - 16 * (preview.bottom - preview.top))
+                    .abs();
+                assert!(error <= 38, "preview aspect ratio at {width}×{height}");
+                let mut areas = vec![preview];
+                for control in &studio.controls {
+                    let mut bounds = RECT::default();
+                    assert_ne!(GetWindowRect(control.window, &mut bounds), 0);
+                    MapWindowPoints(
+                        null_mut(),
+                        parent,
+                        std::ptr::from_mut(&mut bounds).cast(),
+                        2,
+                    );
+                    assert!(bounds.left >= 0 && bounds.top >= 0);
+                    assert!(bounds.right <= width && bounds.bottom <= height);
+                    for area in &areas {
+                        assert!(
+                            bounds.right <= area.left
+                                || area.right <= bounds.left
+                                || bounds.bottom <= area.top
+                                || area.bottom <= bounds.top,
+                            "control {} overlaps at {width}×{height}",
+                            control.id
+                        );
+                    }
+                    areas.push(bounds);
+                }
             }
             DestroyWindow(parent);
         }

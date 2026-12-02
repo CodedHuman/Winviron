@@ -1,4 +1,4 @@
-use super::{Canvas, Color, mix, raster, scenes::Palette};
+use super::{Canvas, Color, lighting, mix, raster, scenes::Palette};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Facing {
@@ -92,7 +92,7 @@ impl Person {
         let skin = p.tone(self.skin);
         let bob = (gait.sin().abs() > 0.64) as i32;
         let step = (gait.sin() * if skating { 2.4 } else { 1.4 }).round() as i32;
-        c.pixel_ellipse(x + 1, y + 1, 9, 3, mix(p.ground, p.shadow, 110));
+        lighting::contact(c, (x + 1, y + 1), (8, 3), p.shadow);
         for (side, shift) in [(-1, -step), (1, step)] {
             let foot = cx
                 + side * 3

@@ -6,8 +6,8 @@ use super::{
     grain, lighting, mix,
     people::{Facing, Person},
     scenes::{
-        FARM_MILL, FOREST_FIRE, FOREST_SPRING, Palette, Point, SNOW_FIRE, TOWN_FOUNTAIN,
-        TOWN_LAMPS, canal_center,
+        FARM_MILL, FOREST_FIRE, FOREST_SPRING, FOREST_WALK, Palette, Point, SNOW_FIRE,
+        TOWN_FOUNTAIN, TOWN_LAMPS, TOWN_WALK, canal_center,
     },
 };
 
@@ -255,20 +255,15 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
         );
     }
     let market = lanterns_due(t);
-    let cross = [
-        Stop((15, 57), Activity::Walk),
-        Stop((63, 57), Activity::Walk),
-        Stop((76, 64), Activity::Walk),
-        Stop((144, 66), Activity::Walk),
-        Stop((151, 80), Activity::Walk),
-        Stop((213, 80), Activity::Walk),
-        Stop((232, 65), Activity::Rest),
-        Stop((213, 80), Activity::Walk),
-        Stop((151, 80), Activity::Walk),
-        Stop((144, 66), Activity::Walk),
-        Stop((76, 64), Activity::Walk),
-        Stop((63, 57), Activity::Walk),
-    ];
+    let cross: [Stop; 19] = std::array::from_fn(|i| {
+        let point = if i < 10 { i + 1 } else { 19 - i };
+        let activity = if point == 10 {
+            Activity::Rest
+        } else {
+            Activity::Walk
+        };
+        Stop(TOWN_WALK[point], activity)
+    });
     let browse = [
         Stop((78, 99), Activity::Walk),
         Stop((85, 86), Activity::Browse),
@@ -278,12 +273,12 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
         Stop((115, 99), Activity::Rest),
     ];
     let home = [
-        Stop((62, 132), Activity::Walk),
-        Stop((61, 109), Activity::Walk),
-        Stop((72, 99), Activity::Walk),
+        Stop((60, 132), Activity::Walk),
+        Stop((62, 108), Activity::Walk),
+        Stop((73, 98), Activity::Walk),
         Stop((95, 99), Activity::Rest),
-        Stop((72, 99), Activity::Walk),
-        Stop((61, 109), Activity::Walk),
+        Stop((73, 98), Activity::Walk),
+        Stop((62, 108), Activity::Walk),
     ];
     people(
         c,
@@ -344,24 +339,30 @@ fn forest(c: &mut Canvas, p: Palette, t: f64) {
         );
     }
     let fishing = [
-        Stop((99, 98), Activity::Walk),
-        Stop((108, 97), Activity::Fish),
-        Stop((99, 98), Activity::Walk),
-        Stop((75, 109), Activity::Walk),
-        Stop((57, 109), Activity::Rest),
-        Stop((75, 109), Activity::Walk),
+        Stop(FOREST_WALK[6], Activity::Walk),
+        Stop((109, 98), Activity::Fish),
+        Stop(FOREST_WALK[6], Activity::Walk),
+        Stop(FOREST_WALK[5], Activity::Walk),
+        Stop(FOREST_WALK[4], Activity::Rest),
+        Stop(FOREST_WALK[5], Activity::Walk),
     ];
     let hike = [
-        Stop((17, 127), Activity::Walk),
-        Stop((38, 110), Activity::Walk),
-        Stop((75, 109), Activity::Walk),
-        Stop((96, 98), Activity::Walk),
-        Stop((99, 66), Activity::Walk),
-        Stop((110, 66), Activity::Fish),
-        Stop((99, 66), Activity::Walk),
-        Stop((96, 98), Activity::Walk),
-        Stop((75, 109), Activity::Walk),
-        Stop((38, 110), Activity::Walk),
+        Stop(FOREST_WALK[1], Activity::Walk),
+        Stop(FOREST_WALK[2], Activity::Walk),
+        Stop(FOREST_WALK[3], Activity::Walk),
+        Stop(FOREST_WALK[4], Activity::Walk),
+        Stop(FOREST_WALK[5], Activity::Walk),
+        Stop(FOREST_WALK[6], Activity::Walk),
+        Stop(FOREST_WALK[7], Activity::Walk),
+        Stop(FOREST_WALK[8], Activity::Walk),
+        Stop((111, 67), Activity::Fish),
+        Stop(FOREST_WALK[8], Activity::Walk),
+        Stop(FOREST_WALK[7], Activity::Walk),
+        Stop(FOREST_WALK[6], Activity::Walk),
+        Stop(FOREST_WALK[5], Activity::Walk),
+        Stop(FOREST_WALK[4], Activity::Walk),
+        Stop(FOREST_WALK[3], Activity::Walk),
+        Stop(FOREST_WALK[2], Activity::Walk),
     ];
     people(
         c,
@@ -440,22 +441,23 @@ fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
     c.pixel_ellipse(x, y, 4, 4, p.tone(0x72645a));
     c.pixel_ellipse(x - 1, y - 1, 2, 2, p.light);
     let farming = [
-        Stop((121, 58), Activity::Walk),
+        Stop((117, 63), Activity::Walk),
         Stop((139, 59), Activity::Walk),
         Stop((162, 59), Activity::Water),
         Stop((189, 60), Activity::Water),
-        Stop((205, 65), Activity::Walk),
-        Stop((191, 81), Activity::Walk),
+        Stop((203, 67), Activity::Walk),
+        Stop((204, 79), Activity::Walk),
+        Stop((192, 81), Activity::Walk),
         Stop((148, 76), Activity::Walk),
         Stop((116, 68), Activity::Walk),
     ];
     let walk = [
         Stop((48, 124), Activity::Walk),
-        Stop((48, 91), Activity::Walk),
+        Stop((50, 91), Activity::Walk),
         Stop((67, 75), Activity::Walk),
         Stop((107, 69), Activity::Rest),
         Stop((67, 75), Activity::Walk),
-        Stop((48, 91), Activity::Walk),
+        Stop((50, 91), Activity::Walk),
     ];
     people(
         c,

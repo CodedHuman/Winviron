@@ -2,7 +2,7 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron brings small animated, angled top-down pixel-art scenes to your Windows desktop. Each scene has a designed layout. Residents follow paths, stop for activities, and take part in events that unfold over time. Daylight and dusk cast directional shadows across stone, timber, foliage, and snow. At night, windows and lanterns light nearby surfaces, and the optional clock sits directly over the scene. Everything renders locally in Rust.
+Winviron brings small animated, angled top-down pixel-art scenes to your Windows desktop. Each scene has a designed layout. Residents walk stone lanes, woodland trails, farm tracks, and snow-packed footways, stopping for activities and occasional events. Daylight and dusk cast directional shadows across stone, timber, foliage, and snow. At night, windows and lanterns light nearby surfaces, and the optional clock sits directly over the scene. Everything renders locally in Rust.
 
 ![Lantern Town at dusk with amber lights, canal reflections, and the optional clock](docs/lantern-town.webp)
 
@@ -27,7 +27,7 @@ Winviron brings small animated, angled top-down pixel-art scenes to your Windows
 
 Winviron targets Windows 10 and 11. Download the **winviron-windows-x64** artifact from a successful [Windows build on `dev`](https://github.com/CodedHuman/Winviron/actions/workflows/windows.yml?query=branch%3Adev), extract it, and open `winviron.exe`.
 
-1. Pick a preset from the **Scene Library**. Use **Lighting** to preview **Local**, **Day**, **Dusk**, or **Night**. The **Weather** and **Clock** switches update the preview.
+1. Pick a preset from the **Scenes** strip below the preview. In the **Wallpaper** panel, use **Lighting** to preview **Local**, **Day**, **Dusk**, or **Night**. The **Weather** and **Clock** switches update the preview.
 2. Turn on **Live wallpaper** and click **Apply wallpaper**.
 3. Click **Hide to tray** to keep the wallpaper running. Double-click the tray icon to reopen Winviron, or right-click it and choose **Quit** to return to the last applied still.
 

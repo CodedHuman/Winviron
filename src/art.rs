@@ -5,6 +5,7 @@ mod motion;
 mod people;
 mod props;
 mod scenes;
+mod trails;
 
 const SCALE: i32 = 3;
 const WORLD_WIDTH: i32 = 256;

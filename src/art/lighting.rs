@@ -28,7 +28,13 @@ pub(super) fn grade(c: &mut Canvas, scene: Scene, light: Light) {
             let radius = (dx * dx + dy * dy) / 1800;
             let shade = (radius - 27).clamp(0, 53) as u32;
             let key = warmth * (70 - radius).max(0) / 70;
-            *color = mix(mix(*color, warm, key as u32), cool, shade);
+            let light = if matches!(scene, Scene::Forest | Scene::Meadow) && light != Light::Night {
+                let beam = x as i32 + y as i32 / 2;
+                (field(beam, y as i32 / 3, 81) - 161).max(0) / 5
+            } else {
+                0
+            };
+            *color = mix(mix(*color, warm, (key + light) as u32), cool, shade);
         }
     }
 }
@@ -44,9 +50,9 @@ pub(super) fn shadow(
     rounded: bool,
 ) {
     let (reach, opacity) = match light {
-        Light::Dusk => (height * 3 / 2, 117),
-        Light::Night => (height / 2, 59),
-        _ => (height, 100),
+        Light::Dusk => (height * 3 / 2, 119.0),
+        Light::Night => (height / 2, 60.0),
+        _ => (height, 104.0),
     };
     let x = raster(x * SCALE);
     let y = raster(y * SCALE);
@@ -55,28 +61,47 @@ pub(super) fn shadow(
     let dx = raster(reach * SCALE);
     let dy = dx * 2 / 5;
     let shade = match light {
-        Light::Night => 0x141e38,
-        Light::Dusk => 0x292641,
-        _ => 0x253d48,
+        Light::Night => 0x151c37,
+        Light::Dusk => 0x292743,
+        _ => 0x253c4a,
     };
-    for py in (y - ry - 3).max(0)..(y + dy + ry + 4).min(HEIGHT) {
-        for px in (x - rx - 3).max(0)..(x + dx + rx + 4).min(WIDTH) {
-            let vx = px - x;
-            let vy = py - y;
-            let t = ((vx * dx + vy * dy) * 256 / (dx * dx + dy * dy).max(1)).clamp(0, 256);
-            let scale = 256 - t / 4;
-            let a = (vx - dx * t / 256).abs() * 65536 / (rx * scale);
-            let b = (vy - dy * t / 256).abs() * 65536 / (ry * scale);
-            let edge = if rounded {
-                (a * a + b * b) / 256
+    let sx = dx as f32 / rx as f32;
+    let sy = dy as f32 / ry as f32;
+    let length = (sx * sx + sy * sy).max(f32::EPSILON);
+    let margin = 6;
+    for py in (y - ry - margin).max(0)..(y + dy + ry + margin).min(HEIGHT) {
+        for px in (x - rx - margin).max(0)..(x + dx + rx + margin).min(WIDTH) {
+            let u = (px - x) as f32 / rx as f32;
+            let v = (py - y) as f32 / ry as f32;
+            let t = ((u * sx + v * sy) / length).clamp(0.0, 1.0);
+            let a = (u - sx * t).abs();
+            let b = (v - sy * t).abs();
+            let distance = if rounded {
+                a.hypot(b)
             } else {
-                a.max(b)
+                a.max(b * 0.92 + a * 0.08)
             };
-            let cover = (290 - edge).clamp(0, 58);
-            if cover != 0 {
-                let strength = opacity * cover * (320 - t / 2) / (58 * 320);
+            let feather = 0.30 + t * 0.34;
+            let cover = ((1.17 - distance) / feather).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                let strength = (opacity * cover * (1.0 - t * 0.68)).round() as u32;
                 let pixel = &mut c.pixels[(py * WIDTH + px) as usize];
-                *pixel = mix(*pixel, shade, strength as u32);
+                *pixel = mix(*pixel, shade, strength);
+            }
+        }
+    }
+}
+
+/// A small contact shadow for moving sprites, blended over the material underfoot.
+pub(super) fn contact(c: &mut Canvas, (x, y): (i32, i32), (rx, ry): (i32, i32), shade: u32) {
+    let (x, y, rx, ry) = (raster(x), raster(y), raster(rx).max(1), raster(ry).max(1));
+    for py in (y - ry).max(0)..(y + ry + 1).min(HEIGHT) {
+        for px in (x - rx).max(0)..(x + rx + 1).min(WIDTH) {
+            let (dx, dy) = (px - x, py - y);
+            let weight = 140 - (dx * dx * 105 / (rx * rx) + dy * dy * 105 / (ry * ry));
+            if weight > 0 {
+                let to = &mut c.pixels[(py * WIDTH + px) as usize];
+                *to = mix(*to, shade, weight as u32);
             }
         }
     }
