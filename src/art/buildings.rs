@@ -36,18 +36,10 @@ impl House {
         }
     }
 
-    pub fn shadow(self, c: &mut Canvas, p: Palette) {
+    pub fn windows_light(self, c: &mut Canvas, p: Palette) {
         let (x, y) = self.at;
         let (w, d) = self.size;
         let ground = y + d + 5;
-        lighting::shadow(
-            c,
-            (x + w / 2, ground - d / 5),
-            (w / 2 + 1, d / 3),
-            self.wall_height() + 9,
-            p.lighting,
-            false,
-        );
         for offset in [w / 4, w * 3 / 4] {
             lighting::pool(c, (x + offset, ground + 2), (10, 7), 65, p.lighting);
         }

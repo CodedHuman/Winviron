@@ -7,6 +7,7 @@ mod people;
 mod props;
 mod scenes;
 mod solid;
+mod terrain;
 mod trails;
 
 const SCALE: i32 = 3;
@@ -313,6 +314,7 @@ impl Canvas {
 pub struct Animation {
     key: Option<(Scene, Light)>,
     background: Canvas,
+    lighting: terrain::LightMap,
     frame: Canvas,
 }
 
@@ -321,6 +323,7 @@ impl Default for Animation {
         Self {
             key: None,
             background: Canvas::new(),
+            lighting: terrain::LightMap::default(),
             frame: Canvas::new(),
         }
     }
@@ -342,8 +345,7 @@ impl Animation {
         let key = (settings.scene, light);
         let palette = scenes::palette(settings.scene, light);
         if self.key != Some(key) {
-            scenes::paint(&mut self.background, settings.scene, palette);
-            lighting::grade(&mut self.background, settings.scene, light);
+            self.lighting = scenes::paint(&mut self.background, settings.scene, palette);
             self.key = Some(key);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
@@ -353,6 +355,7 @@ impl Animation {
             palette,
             seconds,
             settings.weather,
+            &self.lighting,
         );
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);

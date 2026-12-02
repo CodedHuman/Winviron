@@ -7,6 +7,7 @@ use super::{
         FOREST_FIRE, FOREST_SPRING, FOREST_WALK, Palette, Point, SNOW_FIRE, TOWN_FOUNTAIN,
         TOWN_LAMPS, TOWN_WALK, canal_center,
     },
+    terrain::LightMap,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +92,19 @@ fn actor(route: &[Stop], seconds: f64, outfit: usize, speed: f64) -> Actor {
     unreachable!("a finite time within the route ends on one segment")
 }
 
-fn people<const N: usize>(c: &mut Canvas, p: Palette, mut actors: [Actor; N], t: f64) {
+fn people<const N: usize>(
+    c: &mut Canvas,
+    p: Palette,
+    mut actors: [Actor; N],
+    t: f64,
+    light: &LightMap,
+) {
     actors.sort_by_key(|actor| actor.at.1);
     for person in actors {
+        let p = Palette {
+            shade: light.shadow_at(person.at),
+            ..p
+        };
         Person::CAST[person.outfit].paint(
             c,
             person.at,
@@ -149,19 +160,26 @@ fn lanterns_due(t: f64) -> bool {
     (start..start + 8.0).contains(&t.rem_euclid(36.0))
 }
 
-pub(super) fn paint(c: &mut Canvas, scene: Scene, p: Palette, t: f64, weather: bool) {
+pub(super) fn paint(
+    c: &mut Canvas,
+    scene: Scene,
+    p: Palette,
+    t: f64,
+    weather: bool,
+    light: &LightMap,
+) {
     match scene {
-        Scene::Town => town(c, p, t),
-        Scene::Forest => forest(c, p, t),
-        Scene::Meadow => meadow(c, p, t, weather),
-        Scene::Snow => snow(c, p, t),
+        Scene::Town => town(c, p, t, light),
+        Scene::Forest => forest(c, p, t, light),
+        Scene::Meadow => meadow(c, p, t, weather, light),
+        Scene::Snow => snow(c, p, t, light),
     }
     if weather {
         atmosphere(c, scene, p, t);
     }
 }
 
-fn town(c: &mut Canvas, p: Palette, t: f64) {
+fn town(c: &mut Canvas, p: Palette, t: f64, light: &LightMap) {
     let (fx, fy) = TOWN_FOUNTAIN;
     for i in 0..8 {
         let age = (t * 2.0 + f64::from(i) / 8.0).fract();
@@ -287,6 +305,7 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
             actor(&home, t + 12.0, 2, 5.3),
         ],
         t,
+        light,
     );
     if market {
         for (x, y) in TOWN_LAMPS {
@@ -310,7 +329,7 @@ fn town(c: &mut Canvas, p: Palette, t: f64) {
     }
 }
 
-fn forest(c: &mut Canvas, p: Palette, t: f64) {
+fn forest(c: &mut Canvas, p: Palette, t: f64, light: &LightMap) {
     let (x, y) = (FOREST_SPRING.0 * SCALE, FOREST_SPRING.1 * SCALE);
     let foam = p.tone(0xcbe3c9);
     for i in 0..10 {
@@ -370,6 +389,7 @@ fn forest(c: &mut Canvas, p: Palette, t: f64) {
             actor(&hike, t + 10.0, 0, 6.0),
         ],
         t,
+        light,
     );
     fire(c, FOREST_FIRE, p, t);
 }
@@ -404,7 +424,7 @@ fn duck(c: &mut Canvas, at: (f64, f64), east: bool, size: f64, p: Palette) {
     c.pixel_rect(crest + direction * 4 - 1, y - 4, 4, 2, p.tone(0xe9a16b));
 }
 
-fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
+fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool, light: &LightMap) {
     farm::sails(c, p, t, weather);
     let farming = [
         Stop((117, 63), Activity::Walk),
@@ -433,6 +453,7 @@ fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
             actor(&walk, t + 15.0, 1, 5.3),
         ],
         t,
+        light,
     );
     for i in 0..4 {
         let a = t * (0.39 + f64::from(i) * 0.03) + f64::from(i) * 1.7;
@@ -473,7 +494,7 @@ fn meadow(c: &mut Canvas, p: Palette, t: f64, weather: bool) {
     smoke(c, FARM.chimney(), t, p);
 }
 
-fn snow(c: &mut Canvas, p: Palette, t: f64) {
+fn snow(c: &mut Canvas, p: Palette, t: f64, light: &LightMap) {
     let loop_ice = [
         Stop((134, 86), Activity::Skate),
         Stop((148, 70), Activity::Skate),
@@ -499,6 +520,7 @@ fn snow(c: &mut Canvas, p: Palette, t: f64) {
             actor(&visit, t + 2.5, 1, 5.4),
         ],
         t,
+        light,
     );
     fire(c, SNOW_FIRE, p, t);
     for house in LODGES {

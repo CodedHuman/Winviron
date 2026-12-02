@@ -1,41 +1,11 @@
-use super::{Canvas, HEIGHT, Light, SCALE, Scene, WIDTH, grain, mix, raster};
+use super::{Canvas, HEIGHT, Light, SCALE, WIDTH, grain, mix, raster};
 
-/// Shapes the light in the cached scene. Individual objects supply the cast shadows
-/// and emissive surfaces, so the falloff here can stay broad and unobtrusive.
-pub(super) fn grade(c: &mut Canvas, scene: Scene, light: Light) {
-    let (focus_x, focus_y, cool, warm, strength) = match (scene, light) {
-        (Scene::Town, Light::Dusk) => (285, 185, 0x1d2344, 0xffba80, 20),
-        (Scene::Forest, _) => (334, 146, 0x0d2d36, 0xe1d498, 36),
-        (Scene::Meadow, _) => (234, 120, 0x393740, 0xf9d698, 24),
-        (Scene::Snow, _) => (360, 206, 0x222d55, 0xc6e3fb, 23),
-        _ => (265, 139, 0x2b354c, 0xf3db97, 20),
-    };
-    let warmth = match light {
-        Light::Night => strength / 6,
-        Light::Dusk => strength / 2,
-        _ => strength,
-    };
-    for (y, row) in c
-        .pixels
-        .as_chunks_mut::<{ WIDTH as usize }>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        let dy = (y as i32 - focus_y) * 3 / 2;
-        for (x, color) in row.iter_mut().enumerate() {
-            let dx = x as i32 - focus_x;
-            let radius = (dx * dx + dy * dy) / 1800;
-            let shade = (radius - 27).clamp(0, 53) as u32;
-            let key = warmth * (70 - radius).max(0) / 70;
-            let light = if matches!(scene, Scene::Forest | Scene::Meadow) && light != Light::Night {
-                let beam = x as i32 + y as i32 / 2;
-                (field(beam, y as i32 / 3, 81) - 161).max(0) / 5
-            } else {
-                0
-            };
-            *color = mix(mix(*color, warm, (key + light) as u32), cool, shade);
-        }
+/// Ground-plane direction toward the light and its rise per world unit.
+pub(super) fn sun(light: Light) -> (f32, f32, f32) {
+    match light {
+        Light::Night => (0.79, -0.61, 0.95),
+        Light::Dusk => (-0.87, -0.49, 0.55),
+        _ => (-0.69, -0.72, 0.88),
     }
 }
 
@@ -49,17 +19,15 @@ pub(super) fn shadow(
     light: Light,
     rounded: bool,
 ) {
-    let (reach, opacity) = match light {
-        Light::Dusk => (height * 3 / 2, 119.0),
-        Light::Night => (height / 2, 60.0),
-        _ => (height, 104.0),
-    };
+    let (sun_x, sun_y, rise) = sun(light);
+    let reach = height as f32 / rise * 0.68;
+    let opacity = if light == Light::Night { 52.0 } else { 79.0 };
     let x = raster(x * SCALE);
     let y = raster(y * SCALE);
     let rx = raster(half_width * SCALE).max(1);
     let ry = raster(half_depth * SCALE).max(1);
-    let dx = raster(reach * SCALE);
-    let dy = dx * 2 / 5;
+    let dx = raster((-reach * sun_x * SCALE as f32).round() as i32);
+    let dy = raster((-reach * sun_y * SCALE as f32).round() as i32);
     let shade = match light {
         Light::Night => 0x151c37,
         Light::Dusk => 0x292743,
@@ -69,8 +37,8 @@ pub(super) fn shadow(
     let sy = dy as f32 / ry as f32;
     let length = (sx * sx + sy * sy).max(f32::EPSILON);
     let margin = 6;
-    for py in (y - ry - margin).max(0)..(y + dy + ry + margin).min(HEIGHT) {
-        for px in (x - rx - margin).max(0)..(x + dx + rx + margin).min(WIDTH) {
+    for py in (y + dy.min(0) - ry - margin).max(0)..(y + dy.max(0) + ry + margin).min(HEIGHT) {
+        for px in (x + dx.min(0) - rx - margin).max(0)..(x + dx.max(0) + rx + margin).min(WIDTH) {
             let u = (px - x) as f32 / rx as f32;
             let v = (py - y) as f32 / ry as f32;
             let t = ((u * sx + v * sy) / length).clamp(0.0, 1.0);
@@ -136,11 +104,17 @@ pub(super) fn pool(
             let dy = py - y;
             let remaining = 256 - dx * dx * 256 / (rx * rx) - dy * dy * 256 / (ry * ry);
             if remaining > 0 {
-                let gain = (remaining * remaining * power + (grain(px, py) % 65536) as i32) / 65536;
                 let color = &mut c.pixels[(py * WIDTH + px) as usize];
-                let r = (((*color >> 16) & 255) + gain as u32).min(255);
-                let g = (((*color >> 8) & 255) + (gain * 13 / 23) as u32).min(255);
-                let b = ((*color & 255) + (gain / 5) as u32).min(255);
+                let distance = 256 - remaining;
+                let rolloff = 65_536 + distance * 290;
+                let energy =
+                    (remaining * remaining * power + (grain(px, py) % 65_536) as i32) / rolloff;
+                let r = (*color >> 16) & 255;
+                let g = (*color >> 8) & 255;
+                let b = *color & 255;
+                let r = (r + energy as u32 * (160 + r) / 280).min(255);
+                let g = (g + energy as u32 * (132 + g / 2) / 280).min(255);
+                let b = (b + energy as u32 * (53 + b / 4) / 280).min(255);
                 *color = (r << 16) | (g << 8) | b;
             }
         }

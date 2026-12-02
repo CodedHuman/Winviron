@@ -9,8 +9,8 @@ pub(super) struct Oblique {
 impl Oblique {
     pub fn point(&self, x: i32, y: i32, height: i32) -> Point {
         (
-            (self.at.0 + x) * SCALE + (self.depth - y) * SCALE / 3,
-            (self.at.1 + y - height) * SCALE,
+            (self.at.0 + x) * SCALE + (self.depth - y) * SCALE / 4,
+            (self.at.1 + y) * SCALE - height * SCALE * 4 / 5,
         )
     }
 }

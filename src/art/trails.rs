@@ -57,7 +57,7 @@ pub(super) fn paths(c: &mut Canvas, routes: &[(&[Point], i32)], p: Palette, bed:
         let color = match bed {
             Bed::Cobble => cobble(x, y, p),
             Bed::Woodland => {
-                let earth = mix(p.path, p.tone(0x8c694b), 113);
+                let earth = mix(p.path, p.tone(0xa07b53), 93);
                 mix(earth, p.ground, quantize(variation) / 2)
             }
             Bed::Farm => {

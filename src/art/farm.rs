@@ -22,10 +22,34 @@ pub(super) fn garden(c: &mut Canvas, p: Palette) {
         ((65, 99), 62, 5, 8, Crop::Cabbage),
         ((135, 99), 45, 3, 9, Crop::Strawberry),
     ] {
+        field_soil(c, at, length, (count - 1) * pitch, p);
         for row in 0..count {
             let stagger = [3, 1, 0, 2, 6][row as usize];
             let start = (at.0 + stagger, at.1 + row * pitch);
             bed(c, start, length - stagger * 2, crop, p);
+        }
+    }
+}
+
+fn field_soil(c: &mut Canvas, (x, y): Point, length: i32, depth: i32, p: Palette) {
+    let (x, top, width, depth) = (
+        x * SCALE,
+        y * SCALE - 10,
+        length * SCALE,
+        depth * SCALE + 21,
+    );
+    let soil = p.tone(0x876344);
+    let gravel = p.tone(0xb69a65);
+    for v in 0..depth {
+        for u in 0..width {
+            let edge = u.min(width - u).min(v.min(depth - v));
+            let crop = (u - width / 2).abs() * 12 / width;
+            let ground = lighting::field(x + u, top + v, 14);
+            let margin = edge - crop + (ground - 135) / 31;
+            if margin > 0 {
+                let material = mix(soil, gravel, (ground as u32 / 27) * 13);
+                c.shade_pixel(x + u, top + v, material, (margin * 18).min(132) as u32);
+            }
         }
     }
 }
@@ -42,7 +66,7 @@ fn bed(c: &mut Canvas, (left, y): Point, length: i32, kind: Crop, p: Palette) {
             + (lighting::field(left + x, y, 30) - 125) / 48
     };
 
-    // Each loose mound has its own curved shoulder and grass showing between rows.
+    // Rounded mounds show their lighter crowns above the darker field soil.
     for x in 0..width {
         let g = grain(left + x, y);
         let radius = ((x.min(width - x) + 3) / 2).clamp(1, 8) + (g % 3) as i32;
