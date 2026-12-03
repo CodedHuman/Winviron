@@ -2,36 +2,36 @@
 use std::f64::consts::TAU;
 
 use super::{
-    Canvas, Light, Scene,
-    backdrop::{View, lit, pixel},
+    Canvas, Scene,
+    backdrop::{View, pixel},
     grain,
     life::{Bed, Frame, Print},
     mix,
     world::{self, Action, Point, point},
 };
 
-pub(super) fn paint(c: &mut Canvas, view: &View, scene: Scene, light: Light, life: &Frame, t: f64) {
-    entrance(c, scene, life, light);
+pub(super) fn paint(c: &mut Canvas, view: &View, scene: Scene, life: &Frame, t: f64) {
+    entrance(c, scene, life);
     match scene {
         Scene::Town => {
-            market(c, view, light, life.stock, t);
-            market_blind(c, light, life.canopy, t);
+            market(c, view, life.stock, t);
+            market_blind(c, life.canopy, t);
         }
         Scene::Forest => {
-            pond(c, view, light, life, t);
+            pond(c, view, life, t);
             if life.cooking > 0 {
-                spit(c, light, life.cooking);
+                spit(c, life.cooking);
             }
         }
         Scene::Meadow => {
-            wheel(c, view, light, t);
-            garden(c, view, light, life.beds);
+            wheel(c, view, t);
+            garden(c, view, life.beds);
         }
-        Scene::Snow => snow_bank(c, light, life.drift),
+        Scene::Snow => snow_bank(c, life.drift),
     }
 }
 
-fn market(c: &mut Canvas, view: &View, light: Light, stock: u8, t: f64) {
+fn market(c: &mut Canvas, view: &View, stock: u8, t: f64) {
     // Move the stripes inside the actual shape of each canopy. Keep the
     // fastenings and hems fixed where they meet the timber.
     for (outline, phase) in [
@@ -48,11 +48,11 @@ fn market(c: &mut Canvas, view: &View, light: Light, stock: u8, t: f64) {
                 let source = (x, y + if ripple >= 0.24 { 1 } else { -1 });
                 if world::inside(source, outline) {
                     let i = pixel(at).unwrap();
-                    let fabric = lit(view.source(pixel(source).unwrap()), light);
+                    let fabric = view.source(pixel(source).unwrap());
                     let color = mix(c.pixels[i], fabric, (ripple.abs() * 140.0) as u32);
                     c.pixels[i] = mix(
                         color,
-                        lit(if ripple >= 0.0 { 0xf7daa4 } else { 0x794939 }, light),
+                        if ripple >= 0.0 { 0xf7daa4 } else { 0x794939 },
                         (ripple.abs() * 22.0) as u32,
                     );
                 }
@@ -99,7 +99,7 @@ fn market(c: &mut Canvas, view: &View, light: Light, stock: u8, t: f64) {
                     } else {
                         0x75573d
                     };
-                    c.blend((x, y), lit(wood, light), 245);
+                    c.blend((x, y), wood, 245);
                 }
             }
         }
@@ -115,13 +115,13 @@ fn market(c: &mut Canvas, view: &View, light: Light, stock: u8, t: f64) {
     .take(usize::from(stock))
     {
         for (dx, dy) in [(0, 0), (-2, 1), (2, 1), (0, 2)] {
-            c.raster_rect(x + dx - 1, y + dy - 1, 3, 2, lit(shade, light));
-            c.raster_rect(x + dx - 1, y + dy - 1, 1, 1, lit(bright, light));
+            c.raster_rect(x + dx - 1, y + dy - 1, 3, 2, shade);
+            c.raster_rect(x + dx - 1, y + dy - 1, 1, 1, bright);
         }
     }
 }
 
-fn pond(c: &mut Canvas, view: &View, light: Light, life: &Frame, t: f64) {
+fn pond(c: &mut Canvas, view: &View, life: &Frame, t: f64) {
     for (id, fish) in life.fish.iter().enumerate() {
         if fish.hidden > 0 {
             continue;
@@ -143,14 +143,11 @@ fn pond(c: &mut Canvas, view: &View, light: Light, life: &Frame, t: f64) {
             if view.is_water(at) {
                 c.blend(
                     at,
-                    lit(
-                        if dx >= 0 && dy == 0 {
-                            0xbac48d
-                        } else {
-                            0x134448
-                        },
-                        light,
-                    ),
+                    if dx >= 0 && dy == 0 {
+                        0xbac48d
+                    } else {
+                        0x134448
+                    },
                     strength,
                 );
             }
@@ -168,7 +165,7 @@ fn pond(c: &mut Canvas, view: &View, light: Light, life: &Frame, t: f64) {
                     .round() as i32;
                 for at in [(x + dx, y + dy), (x + dx, y - dy)] {
                     if view.is_water(at) {
-                        c.blend(at, lit(0xaed0b9, light), (85.0 * (1.0 - age)) as u32);
+                        c.blend(at, 0xaed0b9, (85.0 * (1.0 - age)) as u32);
                     }
                 }
             }
@@ -176,7 +173,7 @@ fn pond(c: &mut Canvas, view: &View, light: Light, life: &Frame, t: f64) {
     }
 }
 
-fn wheel(c: &mut Canvas, view: &View, light: Light, t: f64) {
+fn wheel(c: &mut Canvas, view: &View, t: f64) {
     // Keep the painted wheel housing and replace its interior with a set
     // of rotating spokes, seen at the same oblique angle as the stone mill.
     let angle = t * 0.67;
@@ -210,7 +207,7 @@ fn wheel(c: &mut Canvas, view: &View, light: Light, t: f64) {
                 let roughness = grain(x / 2, y) % 48;
                 let shadow = ((v + u * 0.38 + 0.3).clamp(0.0, 1.0) * 69.0) as u32;
                 let material = mix(wood, 0x302c2d, shadow + roughness);
-                c.pixels[i] = mix(lit(material, light), c.pixels[i], 27 + roughness);
+                c.pixels[i] = mix(material, c.pixels[i], 27 + roughness);
             }
         }
     }
@@ -219,7 +216,7 @@ fn wheel(c: &mut Canvas, view: &View, light: Light, t: f64) {
         let x = (phase.cos() * 20.0) as i32;
         let y = (phase.sin() * 21.0) as i32 + x / 4;
         if y < 10 || x > 3 {
-            c.raster_rect(61 + x, 223 + y, 3, 2, lit(0xa57b4e, light));
+            c.raster_rect(61 + x, 223 + y, 3, 2, 0xa57b4e);
         }
     }
 }
@@ -229,7 +226,7 @@ const PLANTS: [[Point; 5]; 2] = [
     [(340, 208), (350, 213), (333, 218), (363, 210), (325, 223)],
 ];
 
-fn garden(c: &mut Canvas, view: &View, light: Light, beds: [Bed; 2]) {
+fn garden(c: &mut Canvas, view: &View, beds: [Bed; 2]) {
     for (row, bed) in beds.into_iter().enumerate() {
         let moisture = (bed.damp_until * 4.0).min(80.0) as u32;
         for (plant, &(x, y)) in PLANTS[row].iter().enumerate() {
@@ -248,26 +245,26 @@ fn garden(c: &mut Canvas, view: &View, light: Light, beds: [Bed; 2]) {
                         && dx.abs() + dy.abs() < 8
                     {
                         let soil = mix(0x60452f, 0x9c7043, grain(dx + x, dy + y) % 151);
-                        c.blend(at, lit(soil, light), 220);
+                        c.blend(at, soil, 220);
                     }
                     if dy >= 2 || plant >= usize::from(bed.crop) {
-                        c.blend(at, lit(0x46372f, light), moisture);
+                        c.blend(at, 0x46372f, moisture);
                     }
                 }
             }
             if bed.planted && plant >= usize::from(bed.crop) {
-                c.raster_rect(x, y, 1, 3, lit(0x56753e, light));
-                c.raster_rect(x - 2, y, 2, 1, lit(0x9cac4c, light));
-                c.raster_rect(x + 1, y - 1, 2, 1, lit(0xc3c765, light));
+                c.raster_rect(x, y, 1, 3, 0x56753e);
+                c.raster_rect(x - 2, y, 2, 1, 0x9cac4c);
+                c.raster_rect(x + 1, y - 1, 2, 1, 0xc3c765);
             }
         }
     }
 }
 
-pub(super) fn tracks(c: &mut Canvas, view: &View, light: Light, marks: &[Print]) {
-    let snow_shade = lit(0x7e8d9d, light);
-    let ice = lit(0xd4eaf1, light);
-    let lip = lit(0xffefda, light);
+pub(super) fn tracks(c: &mut Canvas, view: &View, marks: &[Print]) {
+    let snow_shade = 0x7e8d9d;
+    let ice = 0xd4eaf1;
+    let lip = 0xffefda;
     let place = world::place(Scene::Snow);
     for mark in marks {
         let (x, y) = mark.at;
@@ -288,7 +285,7 @@ pub(super) fn tracks(c: &mut Canvas, view: &View, light: Light, marks: &[Print])
 }
 
 // The blind hangs from the existing sloped front beam, between its two posts.
-fn market_blind(c: &mut Canvas, light: Light, amount: f32, t: f64) {
+fn market_blind(c: &mut Canvas, amount: f32, t: f64) {
     if amount <= 0.0 {
         return;
     }
@@ -318,24 +315,24 @@ fn market_blind(c: &mut Canvas, light: Light, amount: f32, t: f64) {
             } else {
                 mix(cloth, 0x462f31, shadow)
             };
-            c.blend((x, top + y), lit(shade, light), 248);
+            c.blend((x, top + y), shade, 248);
         }
     }
 }
 
-fn spit(c: &mut Canvas, light: Light, remaining: u16) {
+fn spit(c: &mut Canvas, remaining: u16) {
     for x in [143, 163] {
-        c.raster_rect(x, 213, 2, 14, lit(0x583c2b, light));
-        c.raster_rect(x, 214, 1, 10, lit(0xb68353, light));
+        c.raster_rect(x, 213, 2, 14, 0x583c2b);
+        c.raster_rect(x, 214, 1, 10, 0xb68353);
     }
-    c.raster_rect(142, 214, 24, 1, lit(0x764a30, light));
+    c.raster_rect(142, 214, 24, 1, 0x764a30);
     let fish = if remaining > 70 { 0x9faca0 } else { 0xc68147 };
-    c.raster_rect(150, 213, 7, 3, lit(fish, light));
-    c.raster_rect(148, 212, 2, 4, lit(fish, light));
-    c.raster_rect(152, 213, 3, 1, lit(0xe8c698, light));
+    c.raster_rect(150, 213, 7, 3, fish);
+    c.raster_rect(148, 212, 2, 4, fish);
+    c.raster_rect(152, 213, 3, 1, 0xe8c698);
 }
 
-fn snow_bank(c: &mut Canvas, light: Light, drift: f32) {
+fn snow_bank(c: &mut Canvas, drift: f32) {
     // Snow builds up across the ramp. The bank recedes when the path is cleared.
     for y in 244i32..277 {
         let center = 388 - (y - 245) * 3 / 4;
@@ -344,14 +341,14 @@ fn snow_bank(c: &mut Canvas, light: Light, drift: f32) {
             let grain = grain(x / 3, y / 2) % 17;
             let coverage = (drift * 1.6 + edge * 0.35 - grain as f32 / 31.0).clamp(0.0, 1.0);
             let snow = if grain < 4 { 0xd1d8e3 } else { 0xf8e9db };
-            c.blend((x, y), lit(snow, light), (coverage * 182.0) as u32);
+            c.blend((x, y), snow, (coverage * 182.0) as u32);
         }
     }
 }
 
 // Each threshold follows the existing door frame or tent opening. A visitor
 // pushes the door open and a shaft of interior light crosses the step.
-fn entrance(c: &mut Canvas, scene: Scene, life: &Frame, light: Light) {
+fn entrance(c: &mut Canvas, scene: Scene, life: &Frame) {
     if life.door <= 0.0 && !life.sheltered {
         return;
     }
@@ -361,11 +358,7 @@ fn entrance(c: &mut Canvas, scene: Scene, life: &Frame, light: Light) {
         Scene::Meadow => (173, 188, 10, 16),
         Scene::Snow => (131, 101, 14, 14),
     };
-    let warmth = if light == Light::Day {
-        0xd9a766
-    } else {
-        0xffb85e
-    };
+    let warmth = 0xeab369;
     let opening = if scene == Scene::Forest && life.sheltered {
         1.0
     } else {

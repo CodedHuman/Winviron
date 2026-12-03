@@ -1,5 +1,5 @@
 use super::{
-    Canvas, Color, Light,
+    Canvas, Color,
     backdrop::{self, View},
     life::{Parcel, Pose},
     mix,
@@ -54,7 +54,6 @@ const WARDROBE: [Outfit; 4] = [
 pub(super) fn draw(
     c: &mut Canvas,
     view: &View,
-    light: Light,
     poses: &[Pose; 4],
     seconds: f64,
     winter: bool,
@@ -66,44 +65,13 @@ pub(super) fn draw(
         if !poses[id].visible {
             continue;
         }
-        let at = point(poses[id].at);
-        let shadow = if poses[id].action == Action::Skate {
-            47
-        } else {
-            94
-        };
-        for dy in -1i32..=5 {
-            for dx in -4i32..=10 {
-                let px = (at.0 + dx, at.1 + dy);
-                let reach = (dx - dy).abs() * 2 + dy.abs() * 2;
-                if reach < 12 && !view.occludes(px, at.1) {
-                    c.blend(px, 0x202b32, shadow * (12 - reach as u32) / 12);
-                }
-            }
-        }
-    }
-    for id in sorted {
-        if !poses[id].visible {
-            continue;
-        }
-        resident(
-            c,
-            view,
-            light,
-            poses[id],
-            WARDROBE[id],
-            seconds,
-            winter,
-            rain,
-        );
+        resident(c, view, poses[id], WARDROBE[id], seconds, winter, rain);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resident(
     c: &mut Canvas,
     view: &View,
-    light: Light,
     pose: Pose,
     outfit: Outfit,
     t: f64,
@@ -131,7 +99,7 @@ fn resident(
     let seated = i32::from(pose.action == Action::Rest) * 2;
     let shift = bend + seated - bounce;
     let shade = ((158i32 - view.illuminance((x, y)) as i32) / 2).clamp(0, 49) as u32;
-    let tint = |color| mix(backdrop::lit(color, light), 0x354353, shade);
+    let tint = |color| mix(color, 0x354353, shade);
     let seam = tint(0x3f3431);
     let boot = tint(0x594238);
     let cloth = tint(outfit.coat);

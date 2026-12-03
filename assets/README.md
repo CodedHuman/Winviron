@@ -8,6 +8,10 @@ The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walk
 
 [weather.rs](../src/art/weather.rs) supplies the same conditions to the simulation and renderer. Each 165-second interval has a locally determined onset, duration and intensity. The ground mask combines walkable terrain with the underlying palette. Shallow basins collect water, catch raindrops, and react to footsteps. In the winter scene, snowfall changes travel speed on the ramp and how quickly tracks disappear.
 
+[water.rs](../src/art/water.rs) caches surface pixels and wave directions for each scene. The current displaces the underlying colors, breaks up bank reflections, and sends expanding ripples out from waterfall landings. Sampling stays inside the water mask. Snowfall Hollow keeps its frozen surface.
+
+[lighting.rs](../src/art/lighting.rs) shades the assembled scene, including residents and moving water, with a drifting light field. Local time blends the sky colors minute by minute. Nearby lights steer resident shadows. Windows, lamps, and fires add warm light after the sky pass. The original artwork still contains painted shadows and highlights, so large scenery shadows retain their original shapes.
+
 The landscape and interaction sites are fixed. To add a usable object, register its approach point and facing direction, give residents a reason to visit, and draw its changing state. Simulation history lives in memory. Switching scenes or seeking far ahead reconstructs recent activity with a bounded warm-up.
 
 When revising the art, review the walkable surface, the footprint of each obstacle, and the projected silhouette separately at 640 × 360. The tests check reachable destinations, resident spacing, known obstacle footprints and foreground edges, and changes to scene state.

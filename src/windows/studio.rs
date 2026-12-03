@@ -55,32 +55,74 @@ struct Layout {
     panel: Area,
     scenes: Area,
     status: Area,
+    stacked: bool,
 }
 
 impl Layout {
     fn new(width: i32, height: i32) -> Self {
-        let panel_x = width - GUTTER - INSPECTOR;
-        let gallery_w = panel_x - 2 * GUTTER;
-        let max_h = height - 246;
-        let preview_w = gallery_w.min(max_h * 16 / 9);
-        let preview_h = preview_w * 9 / 16;
+        let stacked = height >= width;
+        let panel_h = 228;
+        let below = if stacked { panel_h + 16 } else { 0 };
+        let side = if stacked { 0 } else { INSPECTOR + GUTTER };
+        let available = width - 2 * GUTTER - side;
+        let cards_h = (height - below - available * 9 / 16 - 172).clamp(81, 134);
+        let max_h = height - 157 - cards_h - GUTTER - below;
+        let w = available.min(max_h * 16 / 9);
+        let h = w * 9 / 16;
+        let x = (width - w - side) / 2;
+        // Keep the controls together in the centre on ultrawide monitors.
+        // In a tall window the inspector spans the gallery below the cards.
+        let gallery = if stacked { available } else { w };
+        let left = if stacked { GUTTER } else { x };
+        let panel = if stacked {
+            (left, 157 + h + cards_h + 16, gallery, panel_h)
+        } else {
+            (
+                x + w + GUTTER,
+                GUTTER,
+                INSPECTOR,
+                (height - 2 * GUTTER)
+                    .min(157 + h + cards_h - GUTTER)
+                    .max(542),
+            )
+        };
+        let (px, py, pw, ph) = panel;
+        let status = if stacked {
+            (px + 16, py + 138, pw / 3 - 22, 74)
+        } else {
+            (px + 16, py + ph - 162, pw - 32, 58)
+        };
         Self {
-            preview: (
-                GUTTER + (gallery_w - preview_w) / 2,
-                111,
-                preview_w,
-                preview_h,
-            ),
-            panel: (panel_x, GUTTER, INSPECTOR, height - 2 * GUTTER),
-            scenes: (GUTTER, 157 + preview_h, gallery_w, 81),
-            status: (panel_x + 16, height - 186, INSPECTOR - 32, 58),
+            preview: (x, 111, w, h),
+            panel,
+            scenes: (left, 157 + h, gallery, cards_h),
+            status,
+            stacked,
         }
     }
 
     fn control(&self, id: usize) -> Area {
-        let (x, _, w, h) = self.panel;
-        let inside = w - 28;
-        let bottom = h + GUTTER;
+        let (x, y, w, h) = self.panel;
+        let inside = if self.stacked { w / 3 - 20 } else { w - 28 };
+        let bottom = y + h;
+        if self.stacked {
+            let right = x + 2 * w / 3 + 12;
+            let size = x + w - 16 - right;
+            match id {
+                WEATHER..=REFRESH => {
+                    return (
+                        x + w / 3 + 6,
+                        y + 21 + (id - WEATHER) as i32 * 47,
+                        w / 3 - 12,
+                        44,
+                    );
+                }
+                APPLY => return (right, y + 40, size, 43),
+                EXPORT => return (right, y + 95, size, 36),
+                HIDE => return (right, y + 143, size, 36),
+                _ => {}
+            }
+        }
         match id {
             SCENE..=SCENE_LAST => {
                 let (x, y, w, h) = self.scenes;
@@ -90,7 +132,7 @@ impl Layout {
             }
             LIGHT..=LIGHT_LAST => (
                 x + 14 + (id - LIGHT) as i32 * (inside / 4),
-                117,
+                y + 93,
                 inside / 4,
                 34,
             ),
@@ -213,27 +255,54 @@ impl Studio {
     pub fn resize(&mut self, client: RECT) {
         let width = client.right.max(1);
         let height = client.bottom.max(1);
+        let minimum = if height >= width {
+            (740, 840)
+        } else {
+            MIN_CONTENT
+        };
         let scale = self
             .dpi
-            .min(f64::from(width) / f64::from(MIN_CONTENT.0))
-            .min(f64::from(height) / f64::from(MIN_CONTENT.1));
+            .min(f64::from(width) / f64::from(minimum.0))
+            .min(f64::from(height) / f64::from(minimum.1));
         if (self.scale - scale).abs() > 0.002 {
             self.scale = scale;
             self.make_fonts();
         }
         let logical = |pixels| (f64::from(pixels) / self.scale).round() as i32;
         self.layout = Layout::new(logical(width), logical(height));
-        for control in &self.controls {
-            let rect = self.rect(self.layout.control(control.id));
-            unsafe {
-                MoveWindow(
+        // Move all child HWNDs together. The parent invalidates the entire
+        // client and children once the final positions are known.
+        unsafe {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS;
+            let mut batch = BeginDeferWindowPos(self.controls.len() as i32);
+            for control in &self.controls {
+                if batch.is_null() {
+                    break;
+                }
+                let r = self.rect(self.layout.control(control.id));
+                batch = DeferWindowPos(
+                    batch,
                     control.window,
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    0,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    flags,
                 );
+            }
+            if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+                for control in &self.controls {
+                    let r = self.rect(self.layout.control(control.id));
+                    MoveWindow(
+                        control.window,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        0,
+                    );
+                }
             }
         }
     }
@@ -322,73 +391,131 @@ impl Studio {
             && invalid.right <= preview.right
             && invalid.top >= preview.top
             && invalid.bottom <= preview.bottom;
-        if !preview_only {
-            fill(dc, &invalid, BG);
-            let (panel_x, _, panel_w, _) = self.layout.panel;
-            rounded(dc, self.rect(self.layout.panel), PANEL, BORDER, self.px(16));
-            rounded(dc, self.rect((24, 19, 29, 29)), PICKED, PICKED, self.px(8));
-            for (x, y, w, h) in [(30, 37, 16, 3), (34, 31, 9, 6), (36, 26, 4, 6)] {
-                fill(dc, &self.rect((x, y, w, h)), ACCENT);
+        if preview_only {
+            // Normal animation already arrives as a complete bitmap.
+            live::blit(dc, frame, preview, Viewport::FULL);
+            return;
+        }
+        // Paint a layout change offscreen, then present it in one copy.
+        // The destination DC clips out the child buttons (WS_CLIPCHILDREN).
+        unsafe {
+            let (w, h) = (invalid.right - invalid.left, invalid.bottom - invalid.top);
+            if w <= 0 || h <= 0 {
+                return;
             }
-            text(
-                dc,
-                self.brand,
-                TEXT,
-                "Winviron",
-                self.rect((63, 17, 230, 32)),
-                DT_LEFT,
-            );
-            text(
-                dc,
-                self.heading,
-                TEXT,
-                settings.scene.name(),
-                self.rect((24, 52, panel_x - 48, 37)),
-                DT_LEFT,
-            );
-            text(
-                dc,
-                self.body,
-                MUTED,
-                settings.scene.description(),
-                self.rect((26, 90, panel_x - 48, 16)),
-                DT_LEFT,
-            );
-            let (x, y, w, h) = self.layout.preview;
-            fill(dc, &self.rect((x - 1, y - 1, w + 2, h + 2)), BORDER);
-            let (_, cards_y, _, _) = self.layout.scenes;
-            text(
-                dc,
-                self.strong,
-                TEXT,
-                "Scenes",
-                self.rect((24, cards_y - 32, 180, 23)),
-                DT_LEFT,
-            );
-            text(
-                dc,
-                self.brand,
-                TEXT,
-                "Wallpaper",
-                self.rect((panel_x + 15, 43, panel_w - 30, 28)),
-                DT_LEFT,
-            );
-            text(
-                dc,
-                self.strong,
-                TEXT,
-                "Lighting",
-                self.rect((panel_x + 15, 90, panel_w - 30, 21)),
-                DT_LEFT,
-            );
-            let group = self.layout.control(LIGHT);
-            rounded(
-                dc,
-                self.rect((group.0, group.1, group.2 * 4, group.3)),
-                BG,
-                BORDER,
-                self.px(8),
-            );
+            let buffer = CreateCompatibleDC(dc);
+            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            let mut copied = false;
+            if !buffer.is_null() && !bitmap.is_null() {
+                let previous = SelectObject(buffer, bitmap);
+                SetViewportOrgEx(buffer, -invalid.left, -invalid.top, null_mut());
+                self.paint_layout(buffer, invalid, settings, frame);
+                copied = BitBlt(
+                    dc,
+                    invalid.left,
+                    invalid.top,
+                    w,
+                    h,
+                    buffer,
+                    invalid.left,
+                    invalid.top,
+                    SRCCOPY,
+                ) != 0;
+                SelectObject(buffer, previous);
+            }
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !buffer.is_null() {
+                DeleteDC(buffer);
+            }
+            if !copied {
+                self.paint_layout(dc, invalid, settings, frame);
+            }
+        }
+    }
+
+    fn paint_layout(&self, dc: HDC, invalid: RECT, settings: Settings, frame: &Canvas) {
+        let preview = self.preview();
+        fill(dc, &invalid, BG);
+        let (panel_x, panel_y, panel_w, _) = self.layout.panel;
+        let (left, _, gallery, _) = self.layout.scenes;
+        let header_w = if self.layout.stacked {
+            panel_w / 3
+        } else {
+            panel_w
+        };
+        rounded(dc, self.rect(self.layout.panel), PANEL, BORDER, self.px(16));
+        rounded(
+            dc,
+            self.rect((left, 19, 29, 29)),
+            PICKED,
+            PICKED,
+            self.px(8),
+        );
+        for (x, y, w, h) in [(30, 37, 16, 3), (34, 31, 9, 6), (36, 26, 4, 6)] {
+            fill(dc, &self.rect((left + x - 24, y, w, h)), ACCENT);
+        }
+        text(
+            dc,
+            self.brand,
+            TEXT,
+            "Winviron",
+            self.rect((left + 39, 17, 230, 32)),
+            DT_LEFT,
+        );
+        text(
+            dc,
+            self.heading,
+            TEXT,
+            settings.scene.name(),
+            self.rect((left, 52, gallery, 37)),
+            DT_LEFT,
+        );
+        text(
+            dc,
+            self.body,
+            MUTED,
+            settings.scene.description(),
+            self.rect((left + 2, 90, gallery - 2, 16)),
+            DT_LEFT,
+        );
+        let (x, y, w, h) = self.layout.preview;
+        fill(dc, &self.rect((x - 1, y - 1, w + 2, h + 2)), BORDER);
+        let (_, cards_y, _, _) = self.layout.scenes;
+        text(
+            dc,
+            self.strong,
+            TEXT,
+            "Scenes",
+            self.rect((left, cards_y - 32, 180, 23)),
+            DT_LEFT,
+        );
+        text(
+            dc,
+            self.brand,
+            TEXT,
+            "Wallpaper",
+            self.rect((panel_x + 15, panel_y + 19, header_w - 30, 28)),
+            DT_LEFT,
+        );
+        text(
+            dc,
+            self.strong,
+            TEXT,
+            "Lighting",
+            self.rect((panel_x + 15, panel_y + 66, header_w - 30, 21)),
+            DT_LEFT,
+        );
+        let group = self.layout.control(LIGHT);
+        rounded(
+            dc,
+            self.rect((group.0, group.1, group.2 * 4, group.3)),
+            BG,
+            BORDER,
+            self.px(8),
+        );
+        if !self.layout.stacked {
             fill(dc, &self.rect((panel_x + 15, 168, panel_w - 30, 1)), BORDER);
             text(
                 dc,
@@ -398,17 +525,17 @@ impl Studio {
                 self.rect((panel_x + 15, 177, panel_w - 30, 20)),
                 DT_LEFT,
             );
-            let status = self.status.borrow();
-            if !status.is_empty() {
-                text(
-                    dc,
-                    self.small,
-                    MUTED,
-                    &status,
-                    self.rect(self.layout.status),
-                    DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL,
-                );
-            }
+        }
+        let status = self.status.borrow();
+        if !status.is_empty() {
+            text(
+                dc,
+                self.small,
+                MUTED,
+                &status,
+                self.rect(self.layout.status),
+                DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL,
+            );
         }
         live::blit(dc, frame, preview, Viewport::FULL);
     }
@@ -446,23 +573,23 @@ impl Studio {
                 if selected || focused { ACCENT } else { BORDER },
                 radius,
             );
-            let sw = self.layout.control(id).2;
-            let thumbnail = local((4, 4, sw - 8, 49));
+            let (_, _, sw, sh) = self.layout.control(id);
+            let thumbnail = local((4, 4, sw - 8, sh - 32));
             live::blit(
                 dc,
                 &self.thumbnails[index],
                 thumbnail,
-                Viewport::cover((sw - 8) as u32, 49),
+                Viewport::cover((sw - 8) as u32, (sh - 32) as u32),
             );
             if selected {
-                fill(dc, &local((4, 54, 2, 20)), ACCENT);
+                fill(dc, &local((4, sh - 27, 2, 20)), ACCENT);
             }
             text(
                 dc,
                 self.strong,
                 TEXT,
                 scene.name(),
-                local((12, 56, sw - 22, 18)),
+                local((12, sh - 25, sw - 22, 18)),
                 DT_LEFT,
             );
         } else if let Some(on) = toggle {
@@ -665,7 +792,16 @@ mod tests {
             assert_eq!(read_name(SCENE + 3), "Snowfall Hollow, selected");
             assert_eq!(read_name(LIGHT + 2), "Dusk, selected");
             assert_eq!(read_name(CLOCK), "Clock, on");
-            for (width, height) in [(680, 420), (840, 540), SIZE, (1420, 840)] {
+            for (width, height) in [
+                (680, 420),
+                (840, 540),
+                SIZE,
+                (1420, 840),
+                (2400, 1190),
+                (760, 1150),
+                (900, 900),
+                (680, 420),
+            ] {
                 let client = RECT {
                     left: 0,
                     top: 0,
@@ -678,6 +814,26 @@ mod tests {
                     - 16 * (preview.bottom - preview.top))
                     .abs();
                 assert!(error <= 38, "preview aspect ratio at {width}×{height}");
+                // Start with the white pixels seen in an unpainted resize.
+                // Both the newly exposed margin and the preview must be painted.
+                let screen = GetDC(parent);
+                let dc = CreateCompatibleDC(screen);
+                let bitmap = CreateCompatibleBitmap(screen, width, height);
+                ReleaseDC(parent, screen);
+                assert!(!dc.is_null() && !bitmap.is_null());
+                let old = SelectObject(dc, bitmap);
+                fill(dc, &client, 0xffffff);
+                studio.paint(dc, client, settings, &studio.thumbnails[0]);
+                assert_eq!(GetPixel(dc, width - 2, height - 2), bgr(BG));
+                let center = GetPixel(
+                    dc,
+                    (preview.left + preview.right) / 2,
+                    (preview.top + preview.bottom) / 2,
+                );
+                assert!(![0xffffff, bgr(BG), u32::MAX].contains(&center));
+                SelectObject(dc, old);
+                DeleteObject(bitmap);
+                DeleteDC(dc);
                 let mut areas = vec![preview];
                 for control in &studio.controls {
                     let mut bounds = RECT::default();

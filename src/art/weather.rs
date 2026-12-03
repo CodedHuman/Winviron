@@ -1,6 +1,6 @@
 use super::{
-    Canvas, HEIGHT, Light, Scene, WIDTH,
-    backdrop::{View, lit, pixel},
+    Canvas, HEIGHT, Scene, WIDTH,
+    backdrop::{View, pixel},
     grain,
     life::Pose,
     mix,
@@ -57,28 +57,6 @@ impl Weather {
 
     pub fn severe(self) -> bool {
         self.rain > 0.48 || self.snow > 0.61
-    }
-
-    pub fn shade(self, c: &mut Canvas) {
-        if self.cloud <= 0.0 {
-            return;
-        }
-        // A small lookup table keeps grading independent of the number of lights
-        // and applies the same skylight to moving objects and terrain.
-        let mut channels = [[0u32; 256]; 3];
-        for (i, channel) in channels.iter_mut().enumerate() {
-            let amount = self.cloud * [0.065, 0.19, 0.30][i];
-            for (v, out) in channel.iter_mut().enumerate() {
-                *out = ((v as f32 * (1.0 - amount) + [11.0, 3.0, 0.0][i] * self.cloud).min(255.0)
-                    as u32)
-                    << (8 * i);
-            }
-        }
-        for p in &mut c.pixels {
-            *p = channels[0][(*p & 255) as usize]
-                | channels[1][((*p >> 8) & 255) as usize]
-                | channels[2][((*p >> 16) & 255) as usize];
-        }
     }
 }
 
@@ -167,23 +145,15 @@ impl Ground {
         }
     }
 
-    pub fn paint(
-        &mut self,
-        c: &mut Canvas,
-        view: &View,
-        light: Light,
-        sky: Weather,
-        people: &[Pose],
-        t: f64,
-    ) {
+    pub fn paint(&mut self, c: &mut Canvas, view: &View, sky: Weather, people: &[Pose], t: f64) {
         if sky.wet <= 0.0 {
             return;
         }
-        let dark = lit(0x384457, light);
+        let dark = 0x384457;
         for &(i, absorption) in &self.road {
             c.pixels[i] = mix(c.pixels[i], dark, (sky.wet * absorption) as u32);
         }
-        let reflection = lit(0x99b6c2, light);
+        let reflection = 0x99b6c2;
         for &(i, edge) in &self.basins {
             let depth = ramp((sky.wet - edge) * 5.0);
             self.depth[i] = (depth * 255.0) as u8;
@@ -196,7 +166,7 @@ impl Ground {
             let surface = if shimmer > 0.74 && grain(x / 3, y) % 5 < 3 {
                 reflection
             } else {
-                lit(0x547589, light)
+                0x547589
             };
             c.pixels[i] = mix(c.pixels[i], surface, (depth * 146.0) as u32);
         }
@@ -256,8 +226,8 @@ impl Ground {
     }
 }
 
-pub(super) fn rain(c: &mut Canvas, light: Light, t: f64, strength: f32) {
-    let color = lit(0xdcecf6, light);
+pub(super) fn rain(c: &mut Canvas, t: f64, strength: f32) {
+    let color = 0xdcecf6;
     let gust = (t * 0.48).sin() * 0.7 + (t * 1.23).sin() * 0.3;
     for i in 0..(strength * 1350.0) as i32 {
         let seed = grain(i, 76);

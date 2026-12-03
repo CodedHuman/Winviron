@@ -19,7 +19,10 @@ Winviron runs four small worlds behind your desktop icons. Each has a fixed land
 | **[Bramble Meadow](docs/bramble-meadow.png)** | Rain soaks the terraces and saves a watering trip. Farmers harvest, deliver produce, and sow depleted beds. Crops grow while the soil is damp. |
 | **[Snowfall Hollow](docs/snowfall-hollow.png)** | Skaters leave tracks that disappear under fresh snow. A squall sends residents indoors and builds a drift on the ramp that someone can shovel clear. |
 
-[Watch all four scenes](docs/living-scenes.webp)
+| Water in Fernwood Trail | Evening in Lantern Town |
+| --- | --- |
+| ![Water flows over the falls and ripples across the pond](docs/living-scenes.webp) | ![Sunlight fades and lamps come on beside the river](docs/evening.webp) |
+| A real-time crop of the pond. | Local lighting from 17:15 to 20:45, accelerated. |
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">
@@ -31,6 +34,8 @@ Winviron runs four small worlds behind your desktop icons. Each has a fixed land
 
 Winviron targets Windows 10 and 11. Download the **winviron-windows-x64** artifact from a successful [Windows build on `dev`](https://github.com/CodedHuman/Winviron/actions/workflows/windows.yml?query=branch%3Adev), extract it, and open `winviron.exe`.
 
+The preview keeps its 16:9 composition as you resize the window. In tall windows the Wallpaper panel moves below the scene strip.
+
 1. Pick a preset from the **Scenes** strip below the preview. In the **Wallpaper** panel, use **Lighting** to preview **Local**, **Day**, **Dusk**, or **Night**. The **Weather** and **Clock** switches update the preview.
 2. Turn on **Live wallpaper** and click **Apply wallpaper**.
 3. Click **Hide to tray** to keep the wallpaper running. Double-click the tray icon to reopen Winviron, or right-click it and choose **Quit** to return to the last applied still.
@@ -41,7 +46,7 @@ The animated preview and wallpaper target 30 frames per second. The live wallpap
 
 **Refresh still** keeps a picture background updated when the clock, lighting, or weather changes. Use **Fill** in Windows **Settings → Personalization → Background** for the intended crop. **Save PNG** exports a still at the primary display’s aspect ratio, up to 3840 × 2160. Winviron remembers your last applied settings. The simulation starts fresh when you relaunch the app. Click **Apply wallpaper** after reopening to resume.
 
-Local lighting follows your clock. Day runs from 07:00–17:59, dusk from 05:00–06:59 and 18:00–19:59, and night from 20:00–04:59.
+**Local** lighting follows your clock. Dawn blends into daylight from 04:30 to 07:30. Evening fades into night from 17:30 to 20:30. These times are fixed year-round. **Day**, **Dusk**, and **Night** hold the time of day steady. Moving patches of light, flowing water, and firelight continue even with Weather off.
 
 ## Build from source
 

@@ -53,7 +53,7 @@ const COMPLETE_MESSAGE: u32 = WM_APP + 3;
 struct FrameKey {
     light: Light,
     clock: Option<Moment>,
-    weather: Option<u32>,
+    minute: Option<u32>,
 }
 
 impl FrameKey {
@@ -61,7 +61,7 @@ impl FrameKey {
         Self {
             light: settings.light.at(now.hour),
             clock: settings.clock.then_some(now),
-            weather: settings.weather.then_some(now.phase()),
+            minute: (settings.weather || settings.light == Light::Local).then_some(now.phase()),
         }
     }
 }
@@ -266,9 +266,13 @@ impl App {
         unsafe {
             GetClientRect(self.window, &mut rect);
             self.studio.resize(rect);
-            InvalidateRect(self.window, null(), 0);
+            RedrawWindow(
+                self.window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
         }
-        self.studio.update_controls(self.settings);
     }
 
     fn preview_visible(&self) -> bool {
@@ -659,6 +663,7 @@ impl App {
             ShowWindow(self.window, SW_RESTORE);
             SetForegroundWindow(self.window);
         }
+        self.resize();
         self.now = local_time();
         self.update_preview();
         self.tick();
@@ -787,10 +792,15 @@ unsafe extern "system" fn window_proc(
                 WM_TIMER if wparam == FRAME_TIMER => app.frame(),
                 WM_DISPLAYCHANGE | WM_TIMECHANGE => app.tick(),
                 WM_SIZE => {
-                    app.wake_timer();
                     if wparam != SIZE_MINIMIZED as usize {
                         app.resize();
-                        app.tick();
+                    }
+                    app.wake_timer();
+                    // Flush the new layout before Windows stretches the previous
+                    // client pixels on the next drag. Painting re-enters this proc.
+                    drop(app);
+                    if wparam != SIZE_MINIMIZED as usize {
+                        RedrawWindow(window, null(), null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN);
                     }
                 }
                 WM_CLOSE => app.close(),
@@ -812,10 +822,86 @@ unsafe extern "system" fn window_proc(
                         app.wake_timer();
                     }
                 }
-                _ => return DefWindowProcW(window, message, wparam, lparam),
+                _ => {
+                    // DefWindowProc runs the interactive sizing loop and dispatches
+                    // WM_SIZE from WM_WINDOWPOSCHANGED on this very same stack.
+                    // Let those callbacks borrow the app before entering Windows.
+                    drop(app);
+                    return DefWindowProcW(window, message, wparam, lparam);
+                }
             }
             return 0;
         }
         DefWindowProcW(window, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_resize_reaches_the_layout_through_default_window_processing() {
+        // Calling Studio::resize directly would miss a nested WM_SIZE that
+        // was dropped while DefWindowProc held the application's RefCell.
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let class = wide("WinvironResizeRegression");
+            assert_ne!(
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(window_proc),
+                    hInstance: instance,
+                    lpszClassName: class.as_ptr(),
+                    ..WNDCLASSW::default()
+                }),
+                0
+            );
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                0,
+                0,
+                1120,
+                716,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            assert!(!window.is_null());
+            let app = RefCell::new(App::new(window, instance, null_mut(), 1.0));
+            SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(&app) as isize);
+            let width = || {
+                let r = app.borrow().studio.preview();
+                r.right - r.left
+            };
+            let original = width();
+            for (w, h) in [(1900, 1050), (720, 1100), (1900, 1050), (1120, 716)] {
+                assert_ne!(
+                    SetWindowPos(
+                        window,
+                        null_mut(),
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE
+                    ),
+                    0
+                );
+                if w == 1900 {
+                    assert!(width() > original);
+                }
+                if w == 720 {
+                    assert!(width() < 720);
+                }
+            }
+            assert_eq!(width(), original);
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            DestroyWindow(window);
+            UnregisterClassW(class.as_ptr(), instance);
+        }
     }
 }

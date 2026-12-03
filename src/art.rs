@@ -2,8 +2,10 @@ mod backdrop;
 mod clock;
 mod layouts;
 mod life;
+mod lighting;
 mod people;
 mod surfaces;
+mod water;
 mod weather;
 mod world;
 
@@ -197,9 +199,10 @@ impl Canvas {
     }
 }
 
-/// Reuses the image buffers and caches the lit scenery between frames.
+/// Reuses the image buffers and caches the daylight scenery between frames.
 pub struct Animation {
-    key: Option<(Scene, Light)>,
+    key: Option<Scene>,
+    water: water::Water,
     background: Canvas,
     view: backdrop::View,
     life: life::Life,
@@ -211,6 +214,7 @@ impl Default for Animation {
     fn default() -> Self {
         Self {
             key: None,
+            water: water::Water::default(),
             background: Canvas::new(),
             view: backdrop::View::default(),
             life: life::Life::default(),
@@ -248,15 +252,13 @@ impl Animation {
         seconds: f64,
         viewport: Viewport,
     ) -> &Canvas {
-        let light = settings.light.at(moment.hour);
-        let key = (settings.scene, light);
-        if self.key != Some(key) {
-            self.view
-                .prepare(settings.scene, light, &mut self.background);
-            if self.key.is_none_or(|(scene, _)| scene != settings.scene) {
-                self.ground.prepare(settings.scene, &self.view);
-            }
-            self.key = Some(key);
+        let activity_light = settings.light.at(moment.hour);
+        // Compose in daylight, then illuminate the whole world in one pass.
+        if self.key != Some(settings.scene) {
+            self.view.prepare(settings.scene, &mut self.background);
+            self.water.prepare(settings.scene, &self.view);
+            self.ground.prepare(settings.scene, &self.view);
+            self.key = Some(settings.scene);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
         let seconds = if seconds.is_finite() {
@@ -267,49 +269,45 @@ impl Animation {
         let sky = weather::Weather::at(settings.scene, settings.weather, seconds);
         let life = self
             .life
-            .sample(settings.scene, light, settings.weather, seconds);
-        surfaces::paint(
+            .sample(settings.scene, activity_light, settings.weather, seconds);
+        self.water.draw(
             &mut self.frame,
             &self.view,
             settings.scene,
-            light,
-            &life,
-            seconds,
-        );
-        if settings.scene == Scene::Snow {
-            surfaces::tracks(&mut self.frame, &self.view, light, self.life.prints());
-        }
-        self.ground.paint(
-            &mut self.frame,
-            &self.view,
-            light,
-            sky,
-            &life.people,
-            seconds,
-        );
-        self.view.atmosphere(
-            &mut self.frame,
-            settings.scene,
-            light,
-            &life,
             seconds,
             sky.cloud,
         );
+        surfaces::paint(&mut self.frame, &self.view, settings.scene, &life, seconds);
+        if settings.scene == Scene::Snow {
+            surfaces::tracks(&mut self.frame, &self.view, self.life.prints());
+        }
+        self.ground
+            .paint(&mut self.frame, &self.view, sky, &life.people, seconds);
+        self.view
+            .atmosphere(&mut self.frame, settings.scene, &life, seconds, sky.cloud);
+        let illumination = lighting::SkyLight::new(settings.light, moment, sky.cloud);
+        illumination.shadows(&mut self.frame, &self.view, settings.scene, &life);
         people::draw(
             &mut self.frame,
             &self.view,
-            light,
             &life.people,
             seconds,
             settings.scene == Scene::Snow,
             sky.rain,
         );
-        sky.shade(&mut self.frame);
         if sky.rain > 0.0 {
-            weather::rain(&mut self.frame, light, seconds, sky.rain);
+            weather::rain(&mut self.frame, seconds, sky.rain);
         } else if settings.weather {
-            backdrop::weather_particles(&mut self.frame, settings.scene, light, seconds, sky.snow);
+            backdrop::weather_particles(&mut self.frame, settings.scene, seconds, sky.snow);
         }
+        illumination.paint(&mut self.frame, seconds);
+        self.view.emitters(
+            &mut self.frame,
+            settings.scene,
+            &life,
+            seconds,
+            illumination.lamps(),
+        );
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);
         }
