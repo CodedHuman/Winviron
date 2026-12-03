@@ -291,6 +291,24 @@ impl App {
         }
     }
 
+    fn preview_click(&mut self, packed: LPARAM) {
+        let x = i32::from(packed as i16);
+        let y = i32::from((packed >> 16) as i16);
+        let r = self.studio.preview();
+        if !(r.left..r.right).contains(&x) || !(r.top..r.bottom).contains(&y) {
+            return;
+        }
+        let x = (x - r.left) * winviron::art::WIDTH / (r.right - r.left);
+        let y = (y - r.top) * winviron::art::HEIGHT / (r.bottom - r.top);
+        if let Some(on) = self.preview.request_lamp(self.settings.scene, x, y) {
+            self.status(if on {
+                "Asked a resident to light this lantern."
+            } else {
+                "Asked a resident to put out this lantern."
+            });
+        }
+    }
+
     fn frame(&mut self) {
         if self.preview_visible() {
             self.update_preview();
@@ -775,6 +793,7 @@ unsafe extern "system" fn window_proc(
         {
             match message {
                 WM_COMMAND => app.command(wparam),
+                WM_LBUTTONUP => app.preview_click(lparam),
                 WM_PAINT => app.paint(),
                 WM_ERASEBKGND => return 1,
                 WM_DRAWITEM => {

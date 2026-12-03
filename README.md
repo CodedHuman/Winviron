@@ -2,7 +2,11 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron runs four small worlds behind your desktop icons. Each has a fixed landscape and a running simulation. Residents choose errands, share supplies, and change their plans when the weather turns.
+Winviron runs four small worlds behind your desktop icons. Terrain, raised scenery, residents, and usable objects are drawn in layers. Residents open doors, move supplies, and change their plans when the weather turns. Each visited scene keeps its own simulation state during the session.
+
+![Residents tend lamps and carry lanterns at the Fernwood campsite](docs/lantern-watch.webp)
+
+*Fernwood Trail after dark. A resident lights the lamps and someone brings wood to the fire. Recorded from Winviron at 3.4× speed.*
 
 <p align="center">
   <img src="docs/market-rain.webp" width="640" alt="A shower crosses Lantern Town. Shoppers open umbrellas, the striped market blind comes down, and the stall reopens after the rain.">
@@ -16,7 +20,7 @@ Winviron runs four small worlds behind your desktop icons. Each has a fixed land
 | --- | --- |
 | **[Lantern Town](docs/lantern-town.png)** | Shoppers take groceries home. When heavy rain rolls in, a resident pulls the striped blind down over the produce. Trading resumes once someone opens the stall. |
 | **[Fernwood Trail](docs/fernwood-trail.png)** | Fish swim toward the bobber. A successful angler carries the catch to camp. Rain can put the fire out, leaving dinner on the spit until someone brings wood. |
-| **[Bramble Meadow](docs/bramble-meadow.png)** | Rain soaks the terraces and saves a watering trip. Farmers harvest, deliver produce, and sow depleted beds. Crops grow while the soil is damp. |
+| **[Bramble Meadow](docs/bramble-meadow.png)** | Rain fills a barrel and soaks the terraces. Farmers draw water when the soil dries, deliver produce to the farmhouse, and sow depleted beds. Crops grow while the soil is damp. |
 | **[Snowfall Hollow](docs/snowfall-hollow.png)** | Skaters leave tracks that disappear under fresh snow. A squall sends residents indoors and builds a drift on the ramp that someone can shovel clear. |
 
 | Water in Fernwood Trail | Evening in Lantern Town |
@@ -35,6 +39,8 @@ Winviron runs four small worlds behind your desktop icons. Each has a fixed land
 Winviron targets Windows 10 and 11. Download the **winviron-windows-x64** artifact from a successful [Windows build on `dev`](https://github.com/CodedHuman/Winviron/actions/workflows/windows.yml?query=branch%3Adev), extract it, and open `winviron.exe`.
 
 The preview keeps its 16:9 composition as you resize the window. In tall windows the Wallpaper panel moves below the scene strip.
+
+Click a path lantern in the preview to ask a resident to light or extinguish it. They do the job when they are free and the weather allows it. Switch to **Night** to see the light spread across the path and cast shadows. **Apply wallpaper** carries the preview's current world state to the desktop.
 
 1. Pick a preset from the **Scenes** strip below the preview. In the **Wallpaper** panel, use **Lighting** to preview **Local**, **Day**, **Dusk**, or **Night**. The **Weather** and **Clock** switches update the preview.
 2. Turn on **Live wallpaper** and click **Apply wallpaper**.

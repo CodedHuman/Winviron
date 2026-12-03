@@ -29,6 +29,8 @@ pub(super) enum Action {
     Blind,
     Sow,
     Shovel,
+    TendLamp,
+    FillCan,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +132,11 @@ pub(super) struct Nav {
 
 impl Nav {
     pub fn new(place: &Place) -> Self {
+        let posts: Vec<_> = place
+            .sites
+            .iter()
+            .filter_map(|site| (site.action == Action::TendLamp).then_some(site.facing))
+            .collect();
         let mut walk = vec![false; COUNT];
         for (i, tile) in walk.iter_mut().enumerate() {
             let at = tile_point(i);
@@ -141,6 +148,9 @@ impl Nav {
                 });
             // Leave room for both feet even at a cell corner.
             *tile = open
+                && posts
+                    .iter()
+                    .all(|&(x, y)| (at.0 - x).pow(2) + (at.1 - y).pow(2) > 16)
                 && [-3, 0, 3].into_iter().all(|dx| {
                     [-3, 0, 3].into_iter().all(|dy| {
                         let near = (at.0 + dx, at.1 + dy);

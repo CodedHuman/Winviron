@@ -17,9 +17,16 @@ const NO_COVER: u16 = 0;
 pub(super) struct View {
     base: Vec<Color>,
     depth: Vec<u16>,
+    scenery: Vec<Layer>,
+    props: Vec<(usize, u16)>,
     water: Vec<bool>,
     glints: Vec<Point>,
     branches: Vec<Branch>,
+}
+
+// Rows of the original material assigned to one raised object silhouette.
+struct Layer {
+    spans: Vec<(usize, usize)>,
 }
 
 struct Branch {
@@ -76,8 +83,11 @@ impl View {
         self.water.clear();
         self.water.resize(PIXELS, false);
         self.glints.clear();
+        self.scenery.clear();
+        self.props.clear();
         let place = world::place(scene);
         for cutout in place.cover {
+            let mut layer = Layer { spans: Vec::new() };
             let left = cutout.outline.iter().map(|p| p.0).min().unwrap_or(0).max(0);
             let right = cutout
                 .outline
@@ -95,13 +105,20 @@ impl View {
                 .unwrap_or(0)
                 .min(HEIGHT - 1);
             for y in top..=bottom {
-                for x in left..=right {
-                    if world::inside((x, y), cutout.outline) {
+                let mut start = None;
+                for x in left..=right + 1 {
+                    if x <= right && world::inside((x, y), cutout.outline) {
                         let i = pixel((x, y)).expect("cutout within scene");
                         self.depth[i] = self.depth[i].max(cutout.depth(x) as u16);
+                        start.get_or_insert(i);
+                    } else if let Some(first) = start.take() {
+                        layer
+                            .spans
+                            .push((first, first + (x - first as i32 % WIDTH) as usize));
                     }
                 }
             }
+            self.scenery.push(layer);
         }
         for (i, (out, source)) in background.pixels.iter_mut().zip(&self.base).enumerate() {
             let at = (i as i32 % WIDTH, i as i32 / WIDTH);
@@ -113,17 +130,67 @@ impl View {
             if is_water && grain(at.0, at.1).is_multiple_of(79) {
                 self.glints.push(at);
             }
-            *out = *source;
+            *out = if self.depth[i] == NO_COVER {
+                *source
+            } else {
+                0
+            };
         }
         self.prepare_branches(scene);
     }
 
+    pub fn scenery(&mut self, c: &mut Canvas) {
+        self.props.clear();
+        for layer in &self.scenery {
+            for &(start, end) in &layer.spans {
+                c.pixels[start..end].copy_from_slice(&self.base[start..end]);
+            }
+        }
+    }
+
+    pub fn register_prop(&mut self, (x, y): Point, width: i32, height: i32) {
+        for v in y - height..=y {
+            for u in x - width / 2..=x + width / 2 {
+                if let Some(i) = pixel((u, v)) {
+                    self.props.push((i, y as u16));
+                }
+            }
+        }
+        self.props.sort_unstable();
+    }
+
+    fn depth_at(&self, i: usize) -> i32 {
+        let at = self.props.partition_point(|p| p.0 < i);
+        let prop = self
+            .props
+            .get(at..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|p| p.0 == i)
+            .map(|p| p.1)
+            .max()
+            .unwrap_or(0);
+        i32::from(self.depth[i].max(prop))
+    }
+
     pub fn occludes(&self, at: Point, foot: i32) -> bool {
-        pixel(at).is_some_and(|i| i32::from(self.depth[i]) > foot)
+        pixel(at).is_some_and(|i| self.depth_at(i) > foot)
     }
 
     pub fn is_water(&self, at: Point) -> bool {
         pixel(at).is_some_and(|i| self.water[i])
+    }
+
+    pub fn footline(&self, at: Point) -> i32 {
+        pixel(at).map_or(at.1, |i| self.depth_at(i).max(at.1))
+    }
+
+    pub fn blocks_light(&self, at: Point) -> bool {
+        self.footline(at) > at.1 + 10 && !self.is_water(at)
+    }
+
+    pub fn source_rgb(&self, i: usize) -> (u32, u32, u32) {
+        rgb(self.base[i])
     }
 
     pub fn source(&self, i: usize) -> Color {
@@ -139,7 +206,7 @@ impl View {
 
     pub fn atmosphere(&self, c: &mut Canvas, scene: Scene, life: &Frame, t: f64, cloud: f32) {
         let place = world::place(scene);
-        self.wind(c, t, cloud);
+        self.wind(c, t, cloud, life);
         for &(x, y) in &self.glints {
             let seed = grain(x, y);
             let phase =
@@ -181,53 +248,6 @@ impl View {
             && life.fuel > 0
         {
             fire(c, at, life.fuel, t);
-        }
-    }
-
-    pub fn emitters(&self, c: &mut Canvas, scene: Scene, life: &Frame, t: f64, lamps: f32) {
-        let place = world::place(scene);
-        if lamps > 0.0 {
-            for &(x, y) in place.windows {
-                let phase = f64::from(x * 13 + y * 7);
-                let flicker = 0.91
-                    + 0.05 * (t * 2.7 + phase).sin() as f32
-                    + 0.04 * (t * 6.3 - phase).sin() as f32;
-                let power = lamps * flicker;
-                window(c, &self.base, (x, y), power);
-                super::lighting::spill(c, (x, y + 6), 28, power * 0.52);
-                super::lighting::spill(c, (x, y + 19), 36, power * 0.44);
-                // A broken column on the water follows the lantern above it.
-                if scene == Scene::Town {
-                    for dy in 8..106 {
-                        let center = x + (2.5 * (t * 2.1 + f64::from(dy) * 0.72).sin()) as i32;
-                        for dx in -10i32..=10 {
-                            let at = (center + dx, y + dy);
-                            if self.is_water(at) && grain(at.0 / 3, at.1) % 5 < 3 {
-                                let wave = (t * 3.0 - f64::from(dy) * 1.3 + f64::from(dx) * 0.16)
-                                    .sin()
-                                    .max(0.0);
-                                c.blend(
-                                    at,
-                                    0xffbe63,
-                                    (wave
-                                        * f64::from(power)
-                                        * f64::from((11 - dx.abs()) * (110 - dy))
-                                        * 0.14) as u32,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((x, y)) = place.fire
-            && life.fuel > 0
-        {
-            let flicker = 0.91 + 0.13 * (t * 8.1).sin() as f32 + 0.08 * (t * 13.2).sin() as f32;
-            let warmth = flicker * (0.23 + lamps * 0.8);
-            super::lighting::spill(c, (x, y), 38 + i32::from(life.fuel) * 4, warmth * 0.78);
-            super::lighting::spill(c, (x, y - 5), 12, warmth * 1.7);
-            c.blend((x, y - 4), 0xfff3ab, 231);
         }
     }
 
@@ -283,10 +303,26 @@ impl View {
         }
     }
 
-    fn wind(&self, c: &mut Canvas, t: f64, cloud: f32) {
+    fn wind(&self, c: &mut Canvas, t: f64, cloud: f32, life: &Frame) {
         let gust = (t * 0.37).sin() * 0.35 + (t * 0.16 + 1.2).sin() * 0.65;
         for branch in &self.branches {
-            let sway = (t * 1.75 + branch.phase).sin() * 0.6 + gust * 0.4;
+            let brush = life
+                .people
+                .iter()
+                .filter(|p| p.visible)
+                .map(|p| {
+                    let (x, y) = world::point(p.at);
+                    if let Some(&(i, _)) = branch.pixels.get(branch.pixels.len() / 2) {
+                        let at = (i as i32 % WIDTH, i as i32 / WIDTH + 10);
+                        let d = f64::from(x - at.0).hypot(f64::from(y - at.1));
+                        (1.0 - d / 22.0).max(0.0) * (p.stride as f64 * 0.7).sin()
+                    } else {
+                        0.0
+                    }
+                })
+                .sum::<f64>();
+            let sway =
+                ((t * 1.75 + branch.phase).sin() * 0.6 + gust * 0.4 + brush * 0.6).clamp(-1.0, 1.0);
             let amount = (sway.abs() * (100.0 + f64::from(cloud) * 156.0)) as u32;
             let delta = if sway > 0.0 { 1 } else { -1 };
             for &(i, strength) in &branch.pixels {
@@ -339,28 +375,6 @@ fn distance(a: Color, other: Color) -> u32 {
     let (r, g, b) = rgb(a);
     let (u, v, w) = rgb(other);
     r.abs_diff(u) + g.abs_diff(v) + b.abs_diff(w)
-}
-
-fn window(c: &mut Canvas, base: &[Color], (x, y): Point, power: f32) {
-    for dy in -9..15 {
-        for dx in -12..=12 {
-            let at = (x + dx, y + dy);
-            let Some(i) = pixel(at) else { continue };
-            let (r, g, b) = rgb(base[i]);
-            let falloff = 140 - (dx * dx + dy * dy * 2);
-            if falloff <= 0 {
-                continue;
-            }
-            let emission = dx.abs() <= 4 && dy.abs() <= 4 && r > 127 && r > g + 13 && g > b + 16;
-            let intensity = if emission {
-                (falloff as u32 + 96).min(250)
-            } else {
-                falloff as u32 / 8
-            };
-            let opacity = (intensity as f32 * power) as u32;
-            c.blend(at, 0xffc674, opacity);
-        }
-    }
 }
 
 fn smoke(c: &mut Canvas, (x, y): Point, t: f64) {

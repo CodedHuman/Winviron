@@ -229,6 +229,11 @@ fn resident(
             pen(4, -5 + shift, 2, 2, tint(0x648382));
             pen(5, -8 + shift, 1, 2, tint(0xc9c4a7));
         }
+        Parcel::WaterCan => {
+            pen(3, -7 + shift, 5, 4, tint(0x728d86));
+            pen(3, -8 + shift, 3, 1, tint(0xb3bca7));
+            pen(7, -8 + shift, 2, 2, tint(0x7ba4a5));
+        }
         Parcel::Fish | Parcel::Empty => {}
     }
     if pose.action == Action::Shovel {
@@ -319,6 +324,12 @@ fn resident(
             pen(bx - x, by - y, 2, 1, tint(0xd0845d));
         }
     }
+    if pose.lantern {
+        let (u, v) = super::objects::carried_light(pose);
+        pen(u - x - 1, v - y - 3, 3, 1, tint(0x664632));
+        pen(u - x - 2, v - y - 2, 5, 5, tint(0x44352e));
+        pen(u - x - 1, v - y - 1, 3, 3, 0xffc773);
+    }
 }
 
 fn gesture(action: Action, t: f64) -> i32 {
@@ -327,7 +338,7 @@ fn gesture(action: Action, t: f64) -> i32 {
         Action::Chat if phase > 0.38 => 3,
         Action::Browse if phase > 0.15 => 2,
         Action::Harvest | Action::Gather | Action::Collect | Action::Stock => (phase * 2.0) as i32,
-        Action::Blind => 4,
+        Action::Blind | Action::TendLamp => 4,
         Action::Sow => (phase * 2.0) as i32,
         Action::Warm => 2,
         _ => 0,

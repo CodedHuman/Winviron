@@ -1,7 +1,7 @@
 // A moving, continuous light field shared by terrain, water and residents.
 // Shade the composited daylight pixels once. Warm emitters and the clock
 // are drawn afterwards so a cloud cannot dim a lantern or the time display.
-use super::{Canvas, HEIGHT, Light, Moment, WIDTH, backdrop::pixel, grain};
+use super::{Canvas, HEIGHT, Light, Moment, WIDTH, grain};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
@@ -52,10 +52,9 @@ impl SkyLight {
         self,
         c: &mut Canvas,
         view: &super::backdrop::View,
-        scene: super::Scene,
+        lights: &super::lamps::Lights,
         life: &super::life::Frame,
     ) {
-        let place = super::world::place(scene);
         for actor in life.people.iter().filter(|p| p.visible) {
             let (x, y) = super::world::point(actor.at);
             let reach = 7.0 + 9.0 * self.dusk;
@@ -64,29 +63,11 @@ impl SkyLight {
             let mut strength = (1.0 - 0.8 * self.cloud) * (0.82 - 0.44 * self.night);
             // Close to a flame or street light, the shadow points away from
             // that source and turns continuously as the resident walks past.
-            let mut best = 0.0;
-            let mut direction = (dx, dy);
-            let fire = place
-                .fire
-                .filter(|_| life.fuel > 0)
-                .map(|at| (at, 0.35 + 0.65 * self.lamps()));
-            for ((lx, ly), power) in place
-                .windows
-                .iter()
-                .map(|&(u, v)| ((u, v + 18), self.lamps()))
-                .chain(fire)
-            {
-                let (u, v) = ((x - lx) as f32, (y - ly) as f32);
-                let distance = u.hypot(v * 1.45).max(1.0);
-                let weight = power * smooth(1.0 - distance / 55.0);
-                if weight > best {
-                    best = weight;
-                    direction = (16.0 * u / distance, 16.0 * v / distance);
-                }
+            if let Some((x, y, weight)) = lights.direction((x, y)) {
+                dx += (16.0 * x - dx) * weight;
+                dy += (16.0 * y - dy) * weight;
+                strength = strength.max(weight);
             }
-            dx += (direction.0 - dx) * best;
-            dy += (direction.1 - dy) * best;
-            strength = strength.max(best);
             let length = (dx * dx + dy * dy).max(1.0);
             for v in -20..=20 {
                 for u in -20..=20 {
@@ -114,7 +95,7 @@ impl SkyLight {
                 let lerp = |a: [f32; 3], b: [f32; 3]| a[k] + (b[k] - a[k]) * sun;
                 let direct = self.day * lerp([0.69, 0.77, 0.90], [1.17, 1.09, 0.98])
                     + self.dusk * lerp([0.47, 0.49, 0.71], [1.08, 0.75, 0.73])
-                    + self.night * lerp([0.21, 0.30, 0.49], [0.48, 0.59, 0.81]);
+                    + self.night * lerp([0.11, 0.17, 0.31], [0.30, 0.41, 0.65]);
                 let overcast = self.day * [0.61, 0.70, 0.79][k]
                     + self.dusk * [0.47, 0.49, 0.63][k]
                     + self.night * [0.22, 0.32, 0.48][k];
@@ -209,28 +190,6 @@ fn sample(field: &[f32], x: f32, y: f32) -> f32 {
     let at = |x: i32, y: i32| field[((y & 255) * 256 + (x & 255)) as usize];
     (1.0 - b) * ((1.0 - a) * at(u, v) + a * at(u + 1, v))
         + b * ((1.0 - a) * at(u, v + 1) + a * at(u + 1, v + 1))
-}
-
-pub(super) fn spill(c: &mut Canvas, (x, y): (i32, i32), radius: i32, power: f32) {
-    if power <= 0.0 {
-        return;
-    }
-    for dy in -radius / 2..=radius / 2 {
-        for dx in -radius..=radius {
-            let d = (dx * dx + 4 * dy * dy) as f32 / (radius * radius) as f32;
-            if d >= 1.0 {
-                continue;
-            }
-            if let Some(i) = pixel((x + dx, y + dy)) {
-                let gain = power * (1.0 - d).powi(3);
-                let p = c.pixels[i];
-                let add = |v: u32, amount: f32| (v + (gain * amount) as u32).min(255);
-                c.pixels[i] = (add(p >> 16, 108.0) << 16)
-                    | (add((p >> 8) & 255, 53.0) << 8)
-                    | add(p & 255, 10.0);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

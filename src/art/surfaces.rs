@@ -11,7 +11,7 @@ use super::{
 };
 
 pub(super) fn paint(c: &mut Canvas, view: &View, scene: Scene, life: &Frame, t: f64) {
-    entrance(c, scene, life);
+    entrance(c, view, scene, life);
     match scene {
         Scene::Town => {
             market(c, view, life.stock, t);
@@ -348,7 +348,7 @@ fn snow_bank(c: &mut Canvas, drift: f32) {
 
 // Each threshold follows the existing door frame or tent opening. A visitor
 // pushes the door open and a shaft of interior light crosses the step.
-fn entrance(c: &mut Canvas, scene: Scene, life: &Frame) {
+fn entrance(c: &mut Canvas, view: &View, scene: Scene, life: &Frame) {
     if life.door <= 0.0 && !life.sheltered {
         return;
     }
@@ -364,35 +364,30 @@ fn entrance(c: &mut Canvas, scene: Scene, life: &Frame) {
     } else {
         life.door
     };
-    let width = (w as f32 * opening).round() as i32;
+    let angle = opening * 1.37;
     for dy in 0..h {
         let span = if scene == Scene::Forest {
-            width * (h - dy) / h
+            w * (h - dy) / h
         } else {
-            width
+            w
         };
+        let left = x - span / 2;
         for dx in 0..span {
-            let u = x + dx
-                - if scene == Scene::Forest {
-                    span / 2
-                } else {
-                    w / 2
-                };
-            c.blend(
-                (u, y - dy),
-                mix(0x35262a, warmth, (100 - dy * 4).max(0) as u32),
-                210,
-            );
+            let at = (left + dx, y - dy);
+            let Some(i) = pixel(at) else { continue };
+            let inside = mix(0x251c23, warmth, (125 - dy * 5).max(0) as u32);
+            c.pixels[i] = mix(c.pixels[i], inside, (opening * 251.0) as u32);
         }
-    }
-    for dy in 1..=12 {
-        for dx in -w..=w {
-            let falloff = (w - dx.abs()) * (13 - dy);
-            c.blend(
-                (x + dx + dy / 3, y + dy),
-                warmth,
-                (opening * falloff as f32 * 0.55) as u32,
-            );
+        if scene != Scene::Forest {
+            let projected = (span as f32 * angle.cos()).round().max(1.0) as i32;
+            for dx in 0..projected {
+                let original = left + dx * span / projected;
+                let Some(i) = pixel((original, y - dy)) else {
+                    continue;
+                };
+                let drop = (dx as f32 * angle.sin() * 0.40) as i32;
+                c.blend((left + dx, y - dy + drop), view.source(i), 245);
+            }
         }
     }
 }

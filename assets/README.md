@@ -2,7 +2,7 @@
 
 Each 640 × 360 PNG was made as an original whole-scene background using built-in image generation, then resized and converted to a 192-color palette without dithering. Residents, paths, activity selection, weather, water effects, and time-of-day lighting are implemented in Rust. The artwork depicts no residents or animals. No artwork from another game was included.
 
-The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walkable surfaces, solid footprints, and the foreground silhouettes that cover actors at ground level. Bridge and dock railings use sloped depth so their projected height follows the artwork. [surfaces.rs](../src/art/surfaces.rs) places moving fabric, market stock, water, the mill wheel, crop patches, and tracks in the same coordinate system.
+The renderer splits the illustrations into terrain and raised layers using the registered silhouettes. The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walkable surfaces, solid footprints, and the foreground silhouettes that cover actors at ground level. Bridge and dock railings use sloped depth so their projected height follows the artwork. [surfaces.rs](../src/art/surfaces.rs) places moving fabric, market stock, water, the mill wheel, crop patches, and tracks in the same coordinate system.
 
 [life.rs](../src/art/life.rs) advances the world at eight ticks per second. Residents reserve destinations, move along clear routes, and carry items between jobs. The same state drives what appears on the stall, the cooking spit, the farm terraces, and the ice. Applying the wallpaper copies the simulation so each display surface can render its own crop.
 
@@ -10,9 +10,9 @@ The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walk
 
 [water.rs](../src/art/water.rs) caches surface pixels and wave directions for each scene. The current displaces the underlying colors, breaks up bank reflections, and sends expanding ripples out from waterfall landings. Sampling stays inside the water mask. Snowfall Hollow keeps its frozen surface.
 
-[lighting.rs](../src/art/lighting.rs) shades the assembled scene, including residents and moving water, with a drifting light field. Local time blends the sky colors minute by minute. Nearby lights steer resident shadows. Windows, lamps, and fires add warm light after the sky pass. The original artwork still contains painted shadows and highlights, so large scenery shadows retain their original shapes.
+[lighting.rs](../src/art/lighting.rs) shades the assembled scene, including residents and moving water, with a drifting light field. Local time blends the sky colors minute by minute. [lamps.rs](../src/art/lamps.rs) applies the same local lighting to windows, lanterns, doors, and fires after the sky pass. Raised scenery limits light transmission, residents cast local shadows, and water catches moving reflections. The original artwork still contains painted shadows and highlights, so large scenery shadows retain their original shapes.
 
-The landscape and interaction sites are fixed. To add a usable object, register its approach point and facing direction, give residents a reason to visit, and draw its changing state. Simulation history lives in memory. Switching scenes or seeking far ahead reconstructs recent activity with a bounded warm-up.
+The four compositions are authored. [objects.rs](../src/art/objects.rs) holds lamp fuel, stockpile contents, and queued interactions. Register a usable object's approach point and footprint in the layout, connect the job to its state, and draw that state with the terrain and residents. Simulation history stays in memory per preset. If a scene has been idle for a long time, catch-up starts from its stored objects and routes and processes a bounded span of time.
 
 When revising the art, review the walkable surface, the footprint of each obstacle, and the projected silhouette separately at 640 × 360. The tests check reachable destinations, resident spacing, known obstacle footprints and foreground edges, and changes to scene state.
 

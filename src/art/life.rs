@@ -2,11 +2,12 @@ use std::cmp::Reverse;
 
 use super::{
     Light, Scene, grain,
+    objects::Objects,
     weather::Weather,
     world::{self, Action, CAST, Nav, Place, Point, Position, point},
 };
 
-const HZ: usize = 8;
+pub(super) const HZ: usize = 8;
 const SHIFT: usize = 240;
 const END: usize = SHIFT * HZ;
 
@@ -17,6 +18,7 @@ pub(super) enum Parcel {
     Groceries,
     Timber,
     Fish,
+    WaterCan,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +29,7 @@ pub(super) struct Pose {
     pub parcel: Parcel,
     pub stride: f32,
     pub visible: bool,
+    pub lantern: bool,
 }
 
 impl Pose {
@@ -38,6 +41,7 @@ impl Pose {
             parcel: Parcel::Empty,
             stride: 0.0,
             visible: false,
+            lantern: false,
         }
     }
 }
@@ -54,6 +58,7 @@ pub(super) struct Frame {
     pub door: f32,
     pub sheltered: bool,
     pub fish: [Fish; 6],
+    pub objects: Objects,
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +147,8 @@ impl Resident {
 
 #[derive(Clone, Default)]
 pub(super) struct Life {
-    simulation: Option<Simulation>,
+    simulations: [Option<Simulation>; 4],
+    active: Scene,
 }
 
 #[derive(Clone)]
@@ -167,11 +173,27 @@ struct Supplies {
     drift: f32,
     door: f32,
     fish: [Fish; 6],
+    objects: Objects,
 }
 
 impl Life {
     pub fn prints(&self) -> &[Print] {
-        self.simulation.as_ref().map_or(&[], |s| &s.prints)
+        self.simulations[self.active as usize]
+            .as_ref()
+            .map_or(&[], |s| &s.prints)
+    }
+
+    pub fn request_lamp(&mut self, scene: Scene, at: Point) -> Option<bool> {
+        let sim = self.simulations[scene as usize].as_mut()?;
+        let station = super::objects::stations(scene).find(|s| {
+            let (x, y) = s.facing;
+            (at.0 - x).abs() <= 7 && (y - 20..=y + 4).contains(&at.1)
+        })?;
+        let slot = station.bed;
+        let next =
+            !sim.supplies.objects.requests[slot].unwrap_or(sim.supplies.objects.lanterns[slot] > 0);
+        sim.supplies.objects.requests[slot] = Some(next);
+        Some(next)
     }
 
     pub fn sample(&mut self, scene: Scene, light: Light, enabled: bool, seconds: f64) -> Frame {
@@ -179,15 +201,17 @@ impl Life {
         let tick = (time * HZ as f64) as usize;
         // Advance only as far as the next interpolated frame. A change in
         // lighting or weather can now affect an errand already in progress.
-        if self
-            .simulation
-            .as_ref()
-            .is_none_or(|s| s.scene != scene || tick + 1 < s.tick || tick > s.tick + 2 * END)
-        {
-            let start = tick.saturating_sub(END);
-            self.simulation = Some(Simulation::new(scene, start));
+        self.active = scene;
+        let slot = &mut self.simulations[scene as usize];
+        if slot.as_ref().is_none_or(|s| tick + 1 < s.tick) {
+            *slot = Some(Simulation::new(scene, tick.saturating_sub(END)));
         }
-        let sim = self.simulation.as_mut().unwrap();
+        let sim = slot.as_mut().unwrap();
+        // Bound catch-up work after a long pause without replacing objects,
+        // inventory, or resident routes with a new world.
+        if tick > sim.tick + 2 * END {
+            sim.skip_to(tick - END);
+        }
         while sim.tick <= tick {
             sim.advance(light, enabled);
         }
@@ -231,6 +255,7 @@ impl Simulation {
             drift: 0.0,
             door: 0.0,
             fish: std::array::from_fn(Fish::new),
+            objects: Objects::default(),
         };
         Self {
             previous: Frame::capture(&actors, supplies),
@@ -241,6 +266,18 @@ impl Simulation {
             tick,
             prints: Vec::new(),
         }
+    }
+
+    fn skip_to(&mut self, tick: usize) {
+        let skipped = tick - self.tick;
+        self.tick = tick;
+        for actor in &mut self.actors {
+            actor.ready = actor.ready.saturating_add(skipped);
+        }
+        self.supplies.beds.iter_mut().for_each(|bed| {
+            bed.damp_until += skipped as f64 / HZ as f64;
+        });
+        self.prints.clear();
     }
 
     fn advance(&mut self, light: Light, enabled: bool) {
@@ -282,6 +319,7 @@ impl Simulation {
             let rest = std::array::from_fn(|i| actors[i].pose.visible.then_some(actors[i].pose.at));
             let busy = std::array::from_fn(|i| actors[i].target);
             let actor = &mut actors[id];
+            actor.pose.lantern = light != Light::Day && (id == 0 || id == 2);
             let shelter = place.shelter;
             let seek_cover = sky.severe() && (id == 1 || id == 3);
             if actor.sheltering && !actor.pose.visible {
@@ -381,6 +419,7 @@ impl Frame {
             drift: supplies.drift,
             door: supplies.door,
             fish: supplies.fish,
+            objects: supplies.objects,
             sheltered: actors.iter().any(|a| a.sheltering && !a.pose.visible),
         }
     }
@@ -451,6 +490,9 @@ impl Errands<'_> {
     fn environment(&mut self) {
         let time = self.tick as f64 / HZ as f64;
         let supplies = &mut self.supplies;
+        supplies
+            .objects
+            .maintain(self.scene, self.tick, self.sky.rain);
         let goal = if supplies.covered { 1.0 } else { 0.0 };
         supplies.canopy += (goal - supplies.canopy).clamp(-0.0625, 0.0625);
         if self.scene == Scene::Snow {
@@ -499,7 +541,11 @@ impl Errands<'_> {
         for (i, site) in self.place.sites.iter().enumerate() {
             if busy.iter().enumerate().any(|(other, slot)| {
                 other != id && slot.is_some_and(|j| self.place.sites[j].at == site.at)
-            }) || (actor.recent[0] == Some(i) && site.action != Action::Blind)
+            }) || (actor.recent[0] == Some(i)
+                && !matches!(
+                    site.action,
+                    Action::Blind | Action::TendLamp | Action::FillCan
+                ))
             {
                 continue;
             }
@@ -543,7 +589,45 @@ impl Errands<'_> {
         if self.sky.rain > 0.42 && action == Warm {
             return 0;
         }
+        let needs_water = self
+            .supplies
+            .beds
+            .iter()
+            .any(|b| b.damp_until <= self.tick as f64 / HZ as f64);
+        let can_water = self.scene == Scene::Meadow
+            && self.light != Light::Night
+            && self.sky.rain < 0.08
+            && needs_water;
+        if action == TendLamp {
+            let objects = self.supplies.objects;
+            if actor.pose.parcel != Parcel::Empty || self.sky.severe() {
+                return 0;
+            }
+            if objects.requests[site.bed].is_some() {
+                return 310;
+            }
+            return if self.light != Light::Day
+                && !objects.closed[site.bed]
+                && objects.lanterns[site.bed] < (12 * HZ) as u16
+            {
+                if id == 0 || id == 2 { 153 } else { 84 }
+            } else {
+                0
+            };
+        }
         match (actor.pose.parcel, action) {
+            (Parcel::WaterCan, Water)
+                if can_water && bed.damp_until <= self.tick as f64 / HZ as f64 =>
+            {
+                return 190;
+            }
+            (_, Water) => return 0,
+            (Parcel::WaterCan, FillCan) if !can_water => return 180,
+            (Parcel::Empty, FillCan) if can_water && self.supplies.objects.supplies > 0 => {
+                return 92;
+            }
+            (_, FillCan) => return 0,
+            (_, Gather | Collect) if self.supplies.objects.supplies == 0 => return 0,
             (Parcel::Produce, Stock) | (Parcel::Timber | Parcel::Fish, Warm) => return 200,
             (Parcel::Empty, Stock) => return 0,
             (parcel, Collect | Gather | Harvest | Fish) if parcel != Parcel::Empty => return 0,
@@ -576,13 +660,6 @@ impl Errands<'_> {
             Collect => 35 + i32::from(id == 0) * 26 + i32::from(self.supplies.stock <= 1) * 38,
             Browse if self.supplies.stock > 0 && actor.pose.parcel == Parcel::Empty => {
                 36 + i32::from(id == 2) * 13
-            }
-            Water
-                if !night
-                    && self.sky.rain < 0.08
-                    && bed.damp_until <= self.tick as f64 / HZ as f64 =>
-            {
-                40 + i32::from(id == 1) * 24
             }
             Harvest if !night && !severe && bed.crop != 0 => 38 + i32::from(id <= 1) * 24,
             Fish if !night && !severe && self.supplies.cooking == 0 => 44 + i32::from(id == 0) * 21,
@@ -713,7 +790,7 @@ impl Errands<'_> {
         }
         actor.skating = false;
         let seconds = match site.action {
-            Action::Blind => 2,
+            Action::Blind | Action::TendLamp | Action::FillCan => 2,
             Action::Shovel => 6,
             Action::Harvest | Action::Collect => 6,
             Action::Gather => 4,
@@ -746,10 +823,29 @@ impl Errands<'_> {
                 self.supplies.beds[site.bed].planted = self.supplies.beds[site.bed].crop > 0;
                 actor.pose.parcel = Parcel::Produce;
             }
-            Action::Collect => actor.pose.parcel = Parcel::Produce,
-            Action::Gather => actor.pose.parcel = Parcel::Timber,
+            Action::TendLamp => {
+                let objects = &mut self.supplies.objects;
+                let on = objects.requests[site.bed].take().unwrap_or(true);
+                objects.closed[site.bed] = !on;
+                objects.lanterns[site.bed] = if on { (105 * HZ) as u16 } else { 0 };
+            }
+            Action::FillCan if actor.pose.parcel == Parcel::WaterCan => {
+                self.supplies.objects.supplies = (self.supplies.objects.supplies + 1).min(4);
+                actor.pose.parcel = Parcel::Empty;
+            }
+            Action::Collect | Action::Gather | Action::FillCan
+                if self.supplies.objects.supplies > 0 =>
+            {
+                self.supplies.objects.supplies -= 1;
+                actor.pose.parcel = match site.action {
+                    Action::Collect => Parcel::Produce,
+                    Action::Gather => Parcel::Timber,
+                    _ => Parcel::WaterCan,
+                };
+            }
             Action::Stock => {
                 self.supplies.stock = (self.supplies.stock + 2).min(5);
+                self.supplies.objects.delivered = (self.supplies.objects.delivered + 1).min(3);
                 actor.pose.parcel = Parcel::Empty;
             }
             Action::Browse if self.supplies.stock > 0 => {
@@ -766,7 +862,8 @@ impl Errands<'_> {
                 actor.pose.parcel = Parcel::Empty;
             }
             Action::Water => {
-                self.supplies.beds[site.bed].damp_until = self.tick as f64 / HZ as f64 + 36.0
+                self.supplies.beds[site.bed].damp_until = self.tick as f64 / HZ as f64 + 54.0;
+                actor.pose.parcel = Parcel::Empty;
             }
             _ => {}
         }
@@ -791,12 +888,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resident_services_a_requested_lantern_across_scene_switches() {
+        for scene in Scene::ALL {
+            let mut life = Life::default();
+            let station = super::super::objects::stations(scene).next().unwrap();
+            let at = (station.facing.0, station.facing.1 - 14);
+            life.sample(scene, Light::Day, false, 0.0);
+            assert_eq!(life.request_lamp(scene, at), Some(true));
+
+            let other = if scene == Scene::Town {
+                Scene::Forest
+            } else {
+                Scene::Town
+            };
+            life.sample(other, Light::Day, false, 1.0);
+            let lit = (2..100)
+                .find(|&t| {
+                    life.sample(scene, Light::Day, false, f64::from(t))
+                        .objects
+                        .lanterns[station.bed]
+                        > 0
+                })
+                .unwrap_or_else(|| panic!("{scene:?} never lit the requested lamp"));
+            assert_eq!(life.request_lamp(scene, at), Some(false));
+            let extinguished = (lit + 1..lit + 92).find(|&t| {
+                let state = life.sample(scene, Light::Dusk, false, f64::from(t)).objects;
+                state.lanterns[station.bed] == 0
+                    && state.requests[station.bed].is_none()
+                    && state.closed[station.bed]
+            });
+            assert!(
+                extinguished.is_some(),
+                "{scene:?} never put out the requested lamp"
+            );
+        }
+    }
+
+    #[test]
     fn residents_and_supplies_continue_across_time_and_setting_changes() {
         for scene in Scene::ALL {
             let mut life = Life::default();
             let boundary = SHIFT as f64;
             life.sample(scene, Light::Day, true, boundary - 0.01);
-            let sim = life.simulation.as_ref().unwrap();
+            let sim = life.simulations[scene as usize].as_ref().unwrap();
             let before = Frame::capture(&sim.actors, sim.supplies);
             let after = life.sample(scene, Light::Night, false, boundary);
             assert_eq!(after.stock, before.stock);
@@ -825,8 +959,7 @@ mod tests {
                 frames.push(life.sample(scene, Light::Day, true, f64::from(t)));
                 skate |= life.prints().iter().any(|p| p.skate);
                 boot |= life.prints().iter().any(|p| !p.skate);
-                sheltered |= life
-                    .simulation
+                sheltered |= life.simulations[scene as usize]
                     .as_ref()
                     .unwrap()
                     .actors
@@ -928,7 +1061,7 @@ mod tests {
                     if scene == Scene::Meadow {
                         assert!(frame.beds.iter().all(|bed| bed.damp_until > 46.0));
                     }
-                    for actor in &life.simulation.as_ref().unwrap().actors {
+                    for actor in &life.simulations[scene as usize].as_ref().unwrap().actors {
                         if let Some(i) = actor.target {
                             assert!(!matches!(
                                 world::place(scene).sites[i].action,

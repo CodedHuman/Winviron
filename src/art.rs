@@ -1,8 +1,10 @@
 mod backdrop;
 mod clock;
+mod lamps;
 mod layouts;
 mod life;
 mod lighting;
+mod objects;
 mod people;
 mod surfaces;
 mod water;
@@ -203,6 +205,7 @@ impl Canvas {
 pub struct Animation {
     key: Option<Scene>,
     water: water::Water,
+    lights: lamps::Lights,
     background: Canvas,
     view: backdrop::View,
     life: life::Life,
@@ -215,6 +218,7 @@ impl Default for Animation {
         Self {
             key: None,
             water: water::Water::default(),
+            lights: lamps::Lights::default(),
             background: Canvas::new(),
             view: backdrop::View::default(),
             life: life::Life::default(),
@@ -241,6 +245,11 @@ impl Animation {
         }
     }
 
+    /// Ask a resident to tend a lantern at a point in the full scene.
+    pub fn request_lamp(&mut self, scene: Scene, x: i32, y: i32) -> Option<bool> {
+        self.life.request_lamp(scene, (x, y))
+    }
+
     pub fn current_frame(&self) -> &Canvas {
         &self.frame
     }
@@ -261,6 +270,7 @@ impl Animation {
             self.key = Some(settings.scene);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
+        self.view.scenery(&mut self.frame);
         let seconds = if seconds.is_finite() {
             seconds.max(0.0)
         } else {
@@ -277,6 +287,7 @@ impl Animation {
             seconds,
             sky.cloud,
         );
+        objects::paint(&mut self.frame, &mut self.view, settings.scene, &life);
         surfaces::paint(&mut self.frame, &self.view, settings.scene, &life, seconds);
         if settings.scene == Scene::Snow {
             surfaces::tracks(&mut self.frame, &self.view, self.life.prints());
@@ -286,7 +297,9 @@ impl Animation {
         self.view
             .atmosphere(&mut self.frame, settings.scene, &life, seconds, sky.cloud);
         let illumination = lighting::SkyLight::new(settings.light, moment, sky.cloud);
-        illumination.shadows(&mut self.frame, &self.view, settings.scene, &life);
+        self.lights
+            .update(&self.view, illumination, settings.scene, &life, seconds);
+        illumination.shadows(&mut self.frame, &self.view, &self.lights, &life);
         people::draw(
             &mut self.frame,
             &self.view,
@@ -301,13 +314,8 @@ impl Animation {
             backdrop::weather_particles(&mut self.frame, settings.scene, seconds, sky.snow);
         }
         illumination.paint(&mut self.frame, seconds);
-        self.view.emitters(
-            &mut self.frame,
-            settings.scene,
-            &life,
-            seconds,
-            illumination.lamps(),
-        );
+        self.lights
+            .paint(&mut self.frame, &self.view, &life, seconds);
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);
         }
