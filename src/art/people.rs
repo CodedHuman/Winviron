@@ -58,6 +58,7 @@ pub(super) fn draw(
     poses: &[Pose; 4],
     seconds: f64,
     winter: bool,
+    rain: f32,
 ) {
     let mut sorted = [0, 1, 2, 3];
     sorted.sort_by(|&a, &b| poses[a].at.1.total_cmp(&poses[b].at.1));
@@ -85,7 +86,16 @@ pub(super) fn draw(
         if !poses[id].visible {
             continue;
         }
-        resident(c, view, light, poses[id], WARDROBE[id], seconds, winter);
+        resident(
+            c,
+            view,
+            light,
+            poses[id],
+            WARDROBE[id],
+            seconds,
+            winter,
+            rain,
+        );
     }
 }
 
@@ -98,6 +108,7 @@ fn resident(
     outfit: Outfit,
     t: f64,
     winter: bool,
+    rain: f32,
 ) {
     let (x, y) = point(pose.at);
     let moving = matches!(pose.action, Action::Walk | Action::Skate);
@@ -112,7 +123,10 @@ fn resident(
     };
     let bounce = i32::from(moving && sway.abs() > 0.76);
     let bend = i32::from(
-        matches!(pose.action, Action::Harvest | Action::Gather) && (t * 1.8).sin() > -0.2,
+        matches!(
+            pose.action,
+            Action::Harvest | Action::Gather | Action::Sow | Action::Shovel
+        ) && (t * 1.8).sin() > -0.2,
     ) * 2;
     let seated = i32::from(pose.action == Action::Rest) * 2;
     let shift = bend + seated - bounce;
@@ -249,6 +263,62 @@ fn resident(
         }
         Parcel::Fish | Parcel::Empty => {}
     }
+    if pose.action == Action::Shovel {
+        let lift = (t * 3.6).sin();
+        let reach = 5 + ((1.0 - lift) * 2.0) as i32;
+        for i in 0..=reach {
+            pen(i * sign, -8 + i * 7 / reach + shift, 1, 2, tint(0x92694c));
+        }
+        pen(reach * sign - 2, -2 + shift, 5, 3, tint(0x65757f));
+        pen(reach * sign - 1, -2 + shift, 4, 1, tint(0xccdee1));
+        if lift > 0.3 {
+            for i in 0..7 {
+                pen(
+                    sign * (reach + i),
+                    -2 - (lift * f64::from(i)).round() as i32,
+                    1,
+                    1,
+                    tint(0xe4e8ef),
+                );
+            }
+        }
+    }
+    if rain > 0.17
+        && matches!(
+            pose.action,
+            Action::Walk | Action::Rest | Action::Chat | Action::Watch
+        )
+    {
+        // A segmented, tipped canopy. The front edge clears the face.
+        let dx = lean + sign;
+        let top = -24 + shift;
+        pen(dx + 2, top + 7, 1, 9, tint(0x725540));
+        pen(dx, top - 1, 1, 2, seam);
+        for (row, half) in [2i32, 4, 6, 7, 8, 9, 9, 9].into_iter().enumerate() {
+            for k in -half..=half {
+                let scallop = i32::from(row == 7 && (k + 10) % 5 <= 1);
+                let panel = if k < -half / 3 {
+                    mix(outfit.trim, 0xffd295, 86)
+                } else if k <= half / 3 {
+                    mix(outfit.coat, outfit.trim, 84)
+                } else {
+                    mix(outfit.coat, 0x253446, 70)
+                };
+                let edge = k.abs() == half || row == 7;
+                pen(
+                    dx + k,
+                    top + row as i32 - scallop,
+                    1,
+                    1,
+                    if edge {
+                        tint(mix(panel, 0x322c38, 104))
+                    } else {
+                        tint(panel)
+                    },
+                );
+            }
+        }
+    }
     if pose.action == Action::Water {
         let pour = i32::from((t * 2.7).sin() >= -0.2);
         let dy = if pose.facing.1 > 4.0 { 2 } else { 0 };
@@ -272,7 +342,7 @@ fn resident(
         for i in 0..22 {
             pen(i, -7 - i / 4 - lift * i / 21, 1, 1, tint(0xa1865e));
         }
-        let (bx, by) = super::surfaces::fishing_float((x, y), t);
+        let (bx, by) = super::world::fishing_float((x, y), t);
         let drop = by - y + 12 + lift;
         for i in 0..=21 {
             pen(21 + i, -12 - lift + i * drop / 21, 1, 1, tint(0x9cb4a6));
@@ -289,6 +359,8 @@ fn gesture(action: Action, t: f64) -> i32 {
         Action::Chat if phase > 0.38 => 3,
         Action::Browse if phase > 0.15 => 2,
         Action::Harvest | Action::Gather | Action::Collect | Action::Stock => (phase * 2.0) as i32,
+        Action::Blind => 4,
+        Action::Sow => (phase * 2.0) as i32,
         Action::Warm => 2,
         _ => 0,
     }

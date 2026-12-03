@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 
 use super::{
     Light, Scene, grain,
+    weather::Weather,
     world::{self, Action, CAST, Nav, Place, Point, Position, point},
 };
 
@@ -47,11 +48,18 @@ pub(super) struct Frame {
     pub fuel: u8,
     pub stock: u8,
     pub beds: [Bed; 2],
+    pub canopy: f32,
+    pub cooking: u16,
+    pub drift: f32,
+    pub door: f32,
+    pub sheltered: bool,
+    pub fish: [Fish; 6],
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Bed {
     pub crop: u8,
+    pub planted: bool,
     pub damp_until: f64,
 }
 
@@ -59,10 +67,28 @@ pub(super) struct Bed {
 pub(super) struct Print {
     pub at: Point,
     pub heading: Point,
-    pub time: f64,
+    pub fading: f32,
     pub skate: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Fish {
+    pub at: Position,
+    pub heading: i32,
+    pub hidden: usize,
+}
+
+impl Fish {
+    fn new(id: usize) -> Self {
+        Self {
+            at: (392.0 + id as f32 * 13.0, 164.0 + id as f32 * 5.0),
+            heading: 1,
+            hidden: 0,
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Resident {
     pose: Pose,
     path: Vec<Point>,
@@ -74,6 +100,7 @@ struct Resident {
     blocked: usize,
     choices: u32,
     skating: bool,
+    sheltering: bool,
 }
 
 impl Resident {
@@ -89,7 +116,18 @@ impl Resident {
             blocked: 0,
             choices: 0,
             skating: false,
+            sheltering: false,
         }
+    }
+
+    fn cancel(&mut self, ready: usize) {
+        self.path.clear();
+        self.next = 0;
+        self.ready = ready;
+        self.target = None;
+        self.skating = false;
+        self.sheltering = false;
+        self.pose.action = Action::Rest;
     }
 
     fn go(&mut self, path: Vec<Point>, target: Option<usize>) {
@@ -102,202 +140,249 @@ impl Resident {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Life {
-    key: Option<(Scene, Light, bool, i32)>,
-    frames: Vec<Frame>,
-    prints: Vec<Print>,
-    next: Option<Continuation>,
+    simulation: Option<Simulation>,
 }
 
-struct Continuation {
+#[derive(Clone)]
+struct Simulation {
+    scene: Scene,
+    nav: Nav,
     actors: [Resident; CAST],
     supplies: Supplies,
+    tick: usize,
+    previous: Frame,
+    prints: Vec<Print>,
 }
 
+#[derive(Clone, Copy)]
 struct Supplies {
     fuel: u8,
     stock: u8,
     beds: [Bed; 2],
+    canopy: f32,
+    covered: bool,
+    cooking: u16,
+    drift: f32,
+    door: f32,
+    fish: [Fish; 6],
 }
 
 impl Life {
-    pub fn prints(&self, seconds: f64, snowing: bool) -> (&[Print], f64) {
-        let duration = if snowing { 14.0 } else { 30.0 };
-        let time = seconds;
-        let first = self
-            .prints
-            .partition_point(|mark| mark.time < time - duration);
-        let last = self.prints.partition_point(|mark| mark.time <= time);
-        (&self.prints[first..last], time)
+    pub fn prints(&self) -> &[Print] {
+        self.simulation.as_ref().map_or(&[], |s| &s.prints)
     }
 
-    pub fn sample(&mut self, scene: Scene, light: Light, weather: bool, seconds: f64) -> Frame {
-        let time = if seconds.is_finite() {
-            seconds.max(0.0)
-        } else {
-            0.0
-        };
-        let cycle = (time / SHIFT as f64) as i32;
-        let key = (scene, light, weather, cycle);
-        if self.key != Some(key) {
-            self.replan(scene, light, weather, cycle);
-            self.key = Some(key);
+    pub fn sample(&mut self, scene: Scene, light: Light, enabled: bool, seconds: f64) -> Frame {
+        let time = seconds.max(0.0).min((usize::MAX / (HZ * 2)) as f64);
+        let tick = (time * HZ as f64) as usize;
+        // Advance only as far as the next interpolated frame. A change in
+        // lighting or weather can now affect an errand already in progress.
+        if self
+            .simulation
+            .as_ref()
+            .is_none_or(|s| s.scene != scene || tick + 1 < s.tick || tick > s.tick + 2 * END)
+        {
+            let start = tick.saturating_sub(END);
+            self.simulation = Some(Simulation::new(scene, start));
         }
-        let frame = time.rem_euclid(SHIFT as f64) * HZ as f64;
-        let i = frame as usize;
-        let a = self.frames[i];
-        let b = self.frames[i + 1];
-        let f = frame.fract() as f32;
-        Frame {
-            people: std::array::from_fn(|id| {
-                let at = a.people[id].at;
-                let to = b.people[id].at;
-                Pose {
-                    at: (at.0 + (to.0 - at.0) * f, at.1 + (to.1 - at.1) * f),
-                    stride: if b.people[id].visible {
-                        a.people[id].stride + (b.people[id].stride - a.people[id].stride) * f
-                    } else {
-                        a.people[id].stride
-                    },
-                    ..a.people[id]
-                }
-            }),
-            beds: a.beds.map(|mut bed| {
-                bed.damp_until = (bed.damp_until - time).max(0.0);
-                bed
-            }),
-            ..a
+        let sim = self.simulation.as_mut().unwrap();
+        while sim.tick <= tick {
+            sim.advance(light, enabled);
         }
+        let f = (time * HZ as f64).fract() as f32;
+        let mut frame = sim.previous;
+        for (pose, actor) in frame.people.iter_mut().zip(&sim.actors) {
+            pose.at.0 += (actor.pose.at.0 - pose.at.0) * f;
+            pose.at.1 += (actor.pose.at.1 - pose.at.1) * f;
+            if actor.pose.visible {
+                pose.stride += (actor.pose.stride - pose.stride) * f;
+            }
+        }
+        for (fish, next) in frame.fish.iter_mut().zip(sim.supplies.fish) {
+            if fish.hidden == 0 && next.hidden == 0 {
+                fish.at.0 += (next.at.0 - fish.at.0) * f;
+                fish.at.1 += (next.at.1 - fish.at.1) * f;
+            }
+        }
+        for bed in &mut frame.beds {
+            bed.damp_until = (bed.damp_until - time).max(0.0);
+        }
+        frame
     }
+}
 
-    fn replan(&mut self, scene: Scene, light: Light, weather: bool, cycle: i32) {
+impl Simulation {
+    fn new(scene: Scene, tick: usize) -> Self {
         let place = world::place(scene);
-        let nav = Nav::new(place);
-        let start = (cycle as usize)
-            .saturating_mul(END)
-            .min(usize::MAX - END * 2);
-        let adjacent = self.key.is_some_and(|key| {
-            (key.0, key.1, key.2, key.3.saturating_add(1)) == (scene, light, weather, cycle)
-        });
-        let saved = self.next.take().filter(|_| adjacent);
-        let Continuation {
-            mut actors,
-            supplies,
-        } = saved.unwrap_or_else(|| Continuation {
-            actors: std::array::from_fn(|id| Resident::new(place.homes[id], id, start)),
-            supplies: Supplies {
-                fuel: u8::from(scene == Scene::Snow) * 2,
-                stock: (grain(cycle, 52) % 3 + 1) as u8,
-                beds: [
-                    Bed {
-                        crop: 5,
-                        damp_until: 0.0,
-                    },
-                    Bed {
-                        crop: 4,
-                        damp_until: 0.0,
-                    },
-                ],
-            },
-        });
-        let mut errands = Errands {
-            place,
-            nav: &nav,
-            scene,
-            light,
-            weather,
-            cycle,
-            tick: start,
-            supplies,
+        let actors = std::array::from_fn(|id| Resident::new(place.homes[id], id, tick));
+        let supplies = Supplies {
+            fuel: u8::from(scene == Scene::Snow) * 2,
+            stock: 3,
+            beds: [Bed {
+                crop: 5,
+                damp_until: 0.0,
+                planted: true,
+            }; 2],
+            covered: false,
+            canopy: 0.0,
+            cooking: 0,
+            drift: 0.0,
+            door: 0.0,
+            fish: std::array::from_fn(Fish::new),
         };
-        self.frames.clear();
-        if adjacent {
-            let oldest = start as f64 / HZ as f64 - 30.0;
-            self.prints.retain(|mark| mark.time >= oldest);
-        } else {
-            self.prints.clear();
-        }
-        self.frames.reserve(END + 1);
-        for tick in start..=start + END {
-            self.frames.push(Frame {
-                people: std::array::from_fn(|id| actors[id].pose),
-                fuel: errands.supplies.fuel,
-                stock: errands.supplies.stock,
-                beds: errands.supplies.beds,
-            });
-            if tick == start + END {
-                break;
-            }
-            errands.tick = tick;
-            for turn in 0..CAST {
-                let id = (turn + (tick / HZ) % CAST) % CAST;
-                let rest =
-                    std::array::from_fn(|i| actors[i].pose.visible.then_some(actors[i].pose.at));
-                let busy: [Option<usize>; CAST] = std::array::from_fn(|i| actors[i].target);
-                let actor = &mut actors[id];
-                if tick >= actor.ready && actor.next == actor.path.len() {
-                    let entry_clear = actor.pose.visible
-                        || rest
-                            .iter()
-                            .flatten()
-                            .all(|&near| distance(actor.pose.at, near) >= 8.0);
-                    if entry_clear {
-                        errands.finish(actor);
-                        errands.choose(id, actor, &busy);
-                    }
-                }
-                if actor.next < actor.path.len() {
-                    let stride = actor.pose.stride;
-                    errands.step(id, actor, &rest);
-                    if scene == Scene::Snow
-                        && actor.pose.visible
-                        && (stride / 5.0) as i32 != (actor.pose.stride / 5.0) as i32
-                    {
-                        let heading = actor.pose.facing;
-                        let length = heading.0.hypot(heading.1).max(0.01);
-                        let skate = world::inside(point(actor.pose.at), place.ice);
-                        let side = if (actor.pose.stride / 5.0) as i32 % 2 == 0 {
-                            -1.5
-                        } else {
-                            1.5
-                        };
-                        self.prints.push(Print {
-                            at: point((
-                                actor.pose.at.0 - side * heading.1 / length,
-                                actor.pose.at.1 + side * heading.0 / length,
-                            )),
-                            heading: point((heading.0 * 2.0 / length, heading.1 * 2.0 / length)),
-                            time: tick as f64 / HZ as f64,
-                            skate,
-                        });
-                    }
-                } else if actor.pose.action == Action::Chat
-                    && let Some(other) = rest
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, at)| if i != id { *at } else { None })
-                        .find(|&at| distance(at, actor.pose.at) < 20.0)
-                {
-                    actor.pose.facing = delta(actor.pose.at, other);
-                }
-            }
-            if scene == Scene::Meadow && tick.is_multiple_of(32 * HZ) && tick > 0 {
-                for bed in &mut errands.supplies.beds {
-                    if bed.damp_until > tick as f64 / HZ as f64 {
-                        bed.crop = (bed.crop + 1).min(5);
-                    }
-                }
-            }
-            if tick > 0 && tick.is_multiple_of(HZ * 14) {
-                errands.supplies.fuel = errands.supplies.fuel.saturating_sub(1);
-            }
-        }
-
-        self.next = Some(Continuation {
+        Self {
+            previous: Frame::capture(&actors, supplies),
+            scene,
+            nav: Nav::new(place),
             actors,
-            supplies: errands.supplies,
-        });
+            supplies,
+            tick,
+            prints: Vec::new(),
+        }
+    }
+
+    fn advance(&mut self, light: Light, enabled: bool) {
+        let tick = self.tick;
+        let time = tick as f64 / HZ as f64;
+        let sky = Weather::at(self.scene, enabled, time);
+        let place = world::place(self.scene);
+        self.previous = Frame::capture(&self.actors, self.supplies);
+        self.tick += 1;
+        let mut errands = Errands {
+            scene: self.scene,
+            place,
+            nav: &self.nav,
+            light,
+            sky,
+            cycle: (tick / END) as i32,
+            tick,
+            supplies: &mut self.supplies,
+        };
+        errands.environment();
+        if self.scene == Scene::Forest {
+            errands.fish(&mut self.actors);
+        }
+        let crossing = self
+            .actors
+            .iter()
+            .any(|actor| actor.pose.visible && distance(actor.pose.at, pos(place.shelter)) < 10.0);
+        let opening = if crossing { 1.0 } else { 0.0 };
+        errands.supplies.door += (opening - errands.supplies.door).clamp(-0.18, 0.25);
+        if self.scene == Scene::Snow {
+            self.prints.retain_mut(|mark| {
+                mark.fading += (1.0 + 2.5 * sky.snow) / (30 * HZ) as f32;
+                mark.fading < 1.0
+            });
+        }
+        let actors = &mut self.actors;
+        for turn in 0..CAST {
+            let id = (turn + tick / HZ) % CAST;
+            let rest = std::array::from_fn(|i| actors[i].pose.visible.then_some(actors[i].pose.at));
+            let busy = std::array::from_fn(|i| actors[i].target);
+            let actor = &mut actors[id];
+            let shelter = place.shelter;
+            let seek_cover = sky.severe() && (id == 1 || id == 3);
+            if actor.sheltering && !actor.pose.visible {
+                if sky.cloud > 0.1 && (sky.rain > 0.12 || sky.snow > 0.32) {
+                    continue;
+                }
+                actor.sheltering = false;
+                actor.ready = tick;
+            }
+            if seek_cover
+                && actor.pose.visible
+                && !actor.sheltering
+                && let Some(route) = self.nav.route(point(actor.pose.at), shelter)
+            {
+                actor.skating = false;
+                actor.sheltering = true;
+                actor.go(route, None);
+            }
+            if !actor.pose.visible && seek_cover {
+                continue;
+            }
+            if actor.pose.visible
+                && !actor.sheltering
+                && actor.target.is_some_and(|i| {
+                    matches!(place.sites[i].action, Action::Warm) && sky.rain > 0.42
+                        || matches!(place.sites[i].action, Action::Water) && sky.rain > 0.1
+                        || matches!(place.sites[i].action, Action::Fish | Action::Skate)
+                            && sky.severe()
+                        || matches!(place.sites[i].action, Action::Browse | Action::Stock)
+                            && self.scene == Scene::Town
+                            && errands.supplies.covered
+                })
+            {
+                actor.cancel(tick);
+            }
+            if tick >= actor.ready && actor.next == actor.path.len() {
+                let entry_clear = actor.pose.visible
+                    || rest
+                        .iter()
+                        .flatten()
+                        .all(|&near| distance(actor.pose.at, near) >= 8.0);
+                if entry_clear {
+                    errands.finish(actor);
+                    errands.choose(id, actor, &busy);
+                }
+            }
+            if actor.pose.action == Action::Shovel {
+                errands.supplies.drift = (errands.supplies.drift - 1.0 / (6 * HZ) as f32).max(0.0);
+            }
+            if actor.next < actor.path.len() {
+                let stride = actor.pose.stride;
+                errands.step(id, actor, &rest);
+                if self.scene == Scene::Snow
+                    && actor.pose.visible
+                    && (stride / 5.0) as i32 != (actor.pose.stride / 5.0) as i32
+                {
+                    let heading = actor.pose.facing;
+                    let length = heading.0.hypot(heading.1).max(0.01);
+                    let skate = world::inside(point(actor.pose.at), place.ice);
+                    let side = if (actor.pose.stride / 5.0) as i32 % 2 == 0 {
+                        -1.5
+                    } else {
+                        1.5
+                    };
+                    self.prints.push(Print {
+                        at: point((
+                            actor.pose.at.0 - side * heading.1 / length,
+                            actor.pose.at.1 + side * heading.0 / length,
+                        )),
+                        heading: point((heading.0 * 2.0 / length, heading.1 * 2.0 / length)),
+                        fading: 0.0,
+                        skate,
+                    });
+                }
+            } else if actor.pose.action == Action::Chat
+                && let Some(other) = rest
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, at)| if i != id { *at } else { None })
+                    .find(|&at| distance(at, actor.pose.at) < 30.0)
+            {
+                actor.pose.facing = delta(actor.pose.at, other);
+            }
+        }
+    }
+}
+
+impl Frame {
+    fn capture(actors: &[Resident; CAST], supplies: Supplies) -> Self {
+        Self {
+            people: std::array::from_fn(|id| actors[id].pose),
+            stock: supplies.stock,
+            fuel: supplies.fuel,
+            beds: supplies.beds,
+            canopy: supplies.canopy,
+            cooking: supplies.cooking,
+            drift: supplies.drift,
+            door: supplies.door,
+            fish: supplies.fish,
+            sheltered: actors.iter().any(|a| a.sheltering && !a.pose.visible),
+        }
     }
 }
 
@@ -306,13 +391,92 @@ struct Errands<'a> {
     nav: &'a Nav,
     scene: Scene,
     light: Light,
-    weather: bool,
+    sky: Weather,
     cycle: i32,
     tick: usize,
-    supplies: Supplies,
+    supplies: &'a mut Supplies,
 }
 
 impl Errands<'_> {
+    fn fish(&mut self, actors: &mut [Resident; CAST]) {
+        let time = self.tick as f64 / HZ as f64;
+        let angler = actors
+            .iter()
+            .position(|a| a.pose.visible && a.pose.action == Action::Fish && !self.sky.severe());
+        let bait = angler.map(|id| pos(world::fishing_float(point(actors[id].pose.at), time)));
+        let school = &mut self.supplies.fish;
+        let interested = bait.and_then(|at| {
+            school
+                .iter()
+                .enumerate()
+                .filter(|(_, fish)| fish.hidden == 0)
+                .min_by(|(_, a), (_, b)| distance(a.at, at).total_cmp(&distance(b.at, at)))
+                .map(|(id, _)| id)
+        });
+        for (id, fish) in school.iter_mut().enumerate() {
+            if fish.hidden > 0 {
+                fish.hidden -= 1;
+                if fish.hidden == 0 {
+                    *fish = Fish::new(id);
+                }
+                continue;
+            }
+            let biting = interested == Some(id);
+            let phase = time * 0.16 + id as f64 * 1.1;
+            let patrol = (
+                423.0 + phase.cos() as f32 * 38.0,
+                177.0 + phase.sin() as f32 * 37.0,
+            );
+            let target = if biting { bait.unwrap() } else { patrol };
+            let (dx, dy) = delta(fish.at, target);
+            let gap = dx.hypot(dy);
+            let speed = if biting { 12.0 } else { 6.0 };
+            let step = (speed / HZ as f32 / gap.max(0.01)).min(1.0);
+            fish.at.0 += dx * step;
+            fish.at.1 += dy * step;
+            fish.heading = if dx < 0.0 { -1 } else { 1 };
+            if biting
+                && gap < 2.0
+                && let Some(angler) = angler
+            {
+                fish.hidden = HZ * 55;
+                let actor = &mut actors[angler];
+                actor.pose.parcel = Parcel::Fish;
+                actor.pose.action = Action::Watch;
+                actor.ready = self.tick + 2 * HZ;
+            }
+        }
+    }
+
+    fn environment(&mut self) {
+        let time = self.tick as f64 / HZ as f64;
+        let supplies = &mut self.supplies;
+        let goal = if supplies.covered { 1.0 } else { 0.0 };
+        supplies.canopy += (goal - supplies.canopy).clamp(-0.0625, 0.0625);
+        if self.scene == Scene::Snow {
+            supplies.drift = (supplies.drift + self.sky.snow / (HZ as f32 * 36.0)).min(1.0);
+        }
+        if self.scene == Scene::Meadow {
+            for bed in &mut supplies.beds {
+                if self.sky.rain > 0.08 {
+                    bed.damp_until = time + 48.0;
+                }
+                if self.tick.is_multiple_of(21 * HZ) && bed.planted && bed.damp_until > time {
+                    bed.crop = (bed.crop + 1).min(5);
+                }
+            }
+        }
+        if self.tick > 0 && self.tick.is_multiple_of(14 * HZ) {
+            supplies.fuel = supplies.fuel.saturating_sub(1);
+        }
+        if self.sky.rain > 0.5 && self.tick.is_multiple_of(3 * HZ) {
+            supplies.fuel = supplies.fuel.saturating_sub(1);
+        }
+        if supplies.fuel > 0 {
+            supplies.cooking = supplies.cooking.saturating_sub(1);
+        }
+    }
+
     fn choose(&self, id: usize, actor: &mut Resident, busy: &[Option<usize>; CAST]) {
         let here = point(actor.pose.at);
         let home = self.place.homes[id];
@@ -333,11 +497,9 @@ impl Errands<'_> {
         actor.choices = actor.choices.wrapping_add(1);
         let mut picks = Vec::with_capacity(self.place.sites.len());
         for (i, site) in self.place.sites.iter().enumerate() {
-            if busy
-                .iter()
-                .enumerate()
-                .any(|(other, slot)| other != id && *slot == Some(i))
-                || actor.recent[0] == Some(i)
+            if busy.iter().enumerate().any(|(other, slot)| {
+                other != id && slot.is_some_and(|j| self.place.sites[j].at == site.at)
+            }) || (actor.recent[0] == Some(i) && site.action != Action::Blind)
             {
                 continue;
             }
@@ -375,6 +537,12 @@ impl Errands<'_> {
         use Action::*;
         let action = site.action;
         let bed = self.supplies.beds[site.bed];
+        if self.scene == Scene::Town && self.supplies.covered && matches!(action, Stock | Browse) {
+            return 0;
+        }
+        if self.sky.rain > 0.42 && action == Warm {
+            return 0;
+        }
         match (actor.pose.parcel, action) {
             (Parcel::Produce, Stock) | (Parcel::Timber | Parcel::Fish, Warm) => return 200,
             (Parcel::Empty, Stock) => return 0,
@@ -382,8 +550,21 @@ impl Errands<'_> {
             _ => {}
         }
         let night = self.light == Light::Night;
-        let snow = self.scene == Scene::Snow && self.weather;
+        let snow = self.sky.snow > 0.3;
+        let severe = self.sky.severe();
         match action {
+            Blind
+                if (severe && !self.supplies.covered)
+                    || (self.sky.rain < 0.1 && self.supplies.covered) =>
+            {
+                270
+            }
+            Shovel
+                if self.supplies.drift > 0.38 && !severe && actor.pose.parcel == Parcel::Empty =>
+            {
+                140
+            }
+            Sow if !bed.planted && !night && !severe && actor.pose.parcel == Parcel::Empty => 110,
             Rest => 18 + (actor.fatigue / 2).min(28) as i32,
             Chat => {
                 if companion {
@@ -396,14 +577,18 @@ impl Errands<'_> {
             Browse if self.supplies.stock > 0 && actor.pose.parcel == Parcel::Empty => {
                 36 + i32::from(id == 2) * 13
             }
-            Water if !night && bed.damp_until <= self.tick as f64 / HZ as f64 => {
+            Water
+                if !night
+                    && self.sky.rain < 0.08
+                    && bed.damp_until <= self.tick as f64 / HZ as f64 =>
+            {
                 40 + i32::from(id == 1) * 24
             }
-            Harvest if !night && bed.crop != 0 => 38 + i32::from(id <= 1) * 24,
-            Fish if !night => 44 + i32::from(id == 0) * 21,
+            Harvest if !night && !severe && bed.crop != 0 => 38 + i32::from(id <= 1) * 24,
+            Fish if !night && !severe && self.supplies.cooking == 0 => 44 + i32::from(id == 0) * 21,
             Gather => 21 + i32::from(id == 1) * 26 + i32::from(self.supplies.fuel == 0) * 18,
             Warm if self.supplies.fuel > 0 => 27 + i32::from(snow || night) * 34,
-            Skate => 38 + i32::from(id >= 2) * 21 - i32::from(snow) * 11,
+            Skate if !severe => 38 + i32::from(id >= 2) * 21 - i32::from(snow) * 11,
             Watch => 38,
             _ => 0,
         }
@@ -418,7 +603,9 @@ impl Errands<'_> {
         let returning = actor.target.is_none();
         let pace = if on_ice {
             25.0
-        } else if returning {
+        } else if self.scene == Scene::Snow && distance(at, (378.0, 257.0)) < 18.0 {
+            17.0 - 9.0 * self.supplies.drift
+        } else if returning || self.sky.severe() {
             21.0
         } else {
             16.0 + id as f32
@@ -470,18 +657,18 @@ impl Errands<'_> {
                     actor.go(path, actor.target);
                     return;
                 }
-                actor.path.clear();
-                actor.next = 0;
-                actor.ready = self.tick + HZ;
-                actor.target = None;
-                actor.skating = false;
-                actor.pose.action = Action::Rest;
+                actor.cancel(self.tick + HZ);
             }
         }
     }
 
     fn arrive(&mut self, actor: &mut Resident) {
         let Some(i) = actor.target else {
+            if actor.sheltering {
+                actor.pose.visible = false;
+                actor.pose.action = Action::Rest;
+                return;
+            }
             actor.pose = Pose::home(point(actor.pose.at));
             actor.ready = self.tick + HZ * (8 + actor.choices as usize % 9);
             actor.fatigue = 0;
@@ -526,6 +713,8 @@ impl Errands<'_> {
         }
         actor.skating = false;
         let seconds = match site.action {
+            Action::Blind => 2,
+            Action::Shovel => 6,
             Action::Harvest | Action::Collect => 6,
             Action::Gather => 4,
             Action::Stock | Action::Browse => 5,
@@ -548,9 +737,13 @@ impl Errands<'_> {
         let Some(i) = actor.target.take() else { return };
         let site = self.place.sites[i];
         match site.action {
+            Action::Blind => self.supplies.covered = self.sky.rain > 0.18,
+            Action::Shovel => self.supplies.drift = 0.0,
+            Action::Sow => self.supplies.beds[site.bed].planted = true,
             Action::Harvest if self.supplies.beds[site.bed].crop > 0 => {
                 self.supplies.beds[site.bed].crop =
                     self.supplies.beds[site.bed].crop.saturating_sub(2);
+                self.supplies.beds[site.bed].planted = self.supplies.beds[site.bed].crop > 0;
                 actor.pose.parcel = Parcel::Produce;
             }
             Action::Collect => actor.pose.parcel = Parcel::Produce,
@@ -563,10 +756,12 @@ impl Errands<'_> {
                 self.supplies.stock -= 1;
                 actor.pose.parcel = Parcel::Groceries;
             }
-            Action::Fish => actor.pose.parcel = Parcel::Fish,
+
             Action::Warm => {
                 if actor.pose.parcel == Parcel::Timber {
                     self.supplies.fuel = 4;
+                } else if actor.pose.parcel == Parcel::Fish {
+                    self.supplies.cooking = (18 * HZ) as u16;
                 }
                 actor.pose.parcel = Parcel::Empty;
             }
@@ -596,13 +791,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn residents_and_supplies_continue_across_cached_intervals() {
+    fn residents_and_supplies_continue_across_time_and_setting_changes() {
         for scene in Scene::ALL {
             let mut life = Life::default();
             let boundary = SHIFT as f64;
             life.sample(scene, Light::Day, true, boundary - 0.01);
-            let before = life.frames[END];
-            let after = life.sample(scene, Light::Day, true, boundary);
+            let sim = life.simulation.as_ref().unwrap();
+            let before = Frame::capture(&sim.actors, sim.supplies);
+            let after = life.sample(scene, Light::Night, false, boundary);
             assert_eq!(after.stock, before.stock);
             assert_eq!(after.fuel, before.fuel);
             for (a, b) in before.people.into_iter().zip(after.people) {
@@ -621,36 +817,127 @@ mod tests {
     fn residents_change_scene_surfaces() {
         let mut life = Life::default();
         for scene in Scene::ALL {
-            life.replan(scene, Light::Day, true, 0);
+            let mut frames = Vec::new();
+            let mut skate = false;
+            let mut boot = false;
+            let mut sheltered = false;
+            for t in 0..330 {
+                frames.push(life.sample(scene, Light::Day, true, f64::from(t)));
+                skate |= life.prints().iter().any(|p| p.skate);
+                boot |= life.prints().iter().any(|p| !p.skate);
+                sheltered |= life
+                    .simulation
+                    .as_ref()
+                    .unwrap()
+                    .actors
+                    .iter()
+                    .any(|p| p.sheltering && !p.pose.visible);
+            }
+            assert!(sheltered, "{scene:?}: no resident reached shelter");
             let changed = match scene {
                 Scene::Town => {
-                    life.frames
-                        .windows(2)
-                        .any(|pair| pair[0].stock > pair[1].stock)
-                        && life
-                            .frames
-                            .windows(2)
-                            .any(|pair| pair[0].stock < pair[1].stock)
+                    frames.windows(2).any(|p| p[0].stock > p[1].stock)
+                        && frames.windows(2).any(|p| p[0].stock < p[1].stock)
+                        && frames.iter().any(|f| f.canopy == 1.0)
+                        && frames.windows(2).any(|p| p[0].canopy > p[1].canopy)
                 }
-                Scene::Forest => life
-                    .frames
-                    .windows(2)
-                    .any(|pair| pair[0].fuel < pair[1].fuel),
+                Scene::Forest => {
+                    frames.iter().any(|f| f.cooking > 0)
+                        && frames.windows(2).any(|p| p[0].fuel < p[1].fuel)
+                }
                 Scene::Meadow => {
-                    life.frames
+                    frames
                         .iter()
-                        .any(|frame| frame.beds.iter().any(|bed| bed.damp_until > 0.0))
-                        && life
-                            .frames
-                            .iter()
-                            .any(|frame| frame.beds[0].crop < 5 || frame.beds[1].crop < 4)
+                        .any(|f| f.beds.iter().all(|b| b.damp_until > 0.0))
+                        && frames.iter().any(|f| f.beds.iter().any(|b| b.crop < 5))
                 }
-                Scene::Snow => {
-                    life.prints.iter().any(|mark| mark.skate)
-                        && life.prints.iter().any(|mark| !mark.skate)
-                }
+                Scene::Snow => skate && boot && frames.windows(2).any(|p| p[0].drift > p[1].drift),
             };
             assert!(changed, "{scene:?} has no visible state change");
+        }
+    }
+
+    #[test]
+    fn a_catch_needs_a_bite_and_cooking_needs_heat() {
+        let scene = Scene::Forest;
+        let place = world::place(scene);
+        let mut sim = Simulation::new(scene, 0);
+        let mut errands = Errands {
+            scene,
+            place,
+            nav: &sim.nav,
+            light: Light::Day,
+            sky: Weather::default(),
+            cycle: 0,
+            tick: 1,
+            supplies: &mut sim.supplies,
+        };
+        let fishing = place
+            .sites
+            .iter()
+            .position(|s| s.action == Action::Fish)
+            .unwrap();
+        let fire = place
+            .sites
+            .iter()
+            .position(|s| s.action == Action::Warm)
+            .unwrap();
+        let pier = place.sites[fishing].at;
+        sim.actors[0].pose.at = pos(pier);
+        sim.actors[0].pose.visible = true;
+        sim.actors[0].pose.action = Action::Fish;
+        sim.actors[0].target = Some(fishing);
+        for fish in &mut errands.supplies.fish {
+            fish.hidden = 100;
+        }
+        errands.fish(&mut sim.actors);
+        errands.finish(&mut sim.actors[0]);
+        assert_eq!(sim.actors[0].pose.parcel, Parcel::Empty);
+
+        let fish = &mut errands.supplies.fish[0];
+        fish.hidden = 0;
+        fish.at = pos(world::fishing_float(pier, 1.0 / HZ as f64));
+        sim.actors[0].target = Some(fishing);
+        errands.fish(&mut sim.actors);
+        assert!(errands.supplies.fish[0].hidden > 0);
+        assert_eq!(sim.actors[0].pose.parcel, Parcel::Fish);
+        assert_eq!(errands.supplies.cooking, 0);
+
+        sim.actors[0].target = Some(fire);
+        errands.finish(&mut sim.actors[0]);
+        assert_eq!(sim.actors[0].pose.parcel, Parcel::Empty);
+        let remaining = errands.supplies.cooking;
+        assert!(remaining > 0);
+        errands.supplies.fuel = 0;
+        errands.environment();
+        assert_eq!(errands.supplies.cooking, remaining);
+        errands.supplies.fuel = 1;
+        errands.environment();
+        assert_eq!(errands.supplies.cooking, remaining - 1);
+    }
+
+    #[test]
+    fn rain_waters_both_beds_and_interrupts_outdoor_work() {
+        for scene in [Scene::Meadow, Scene::Forest, Scene::Snow] {
+            let mut life = Life::default();
+            for tick in 0..END {
+                let time = tick as f64 / HZ as f64;
+                let sky = Weather::at(scene, true, time);
+                let frame = life.sample(scene, Light::Day, true, time);
+                if sky.severe() && Weather::at(scene, true, time - 1.0).severe() {
+                    if scene == Scene::Meadow {
+                        assert!(frame.beds.iter().all(|bed| bed.damp_until > 46.0));
+                    }
+                    for actor in &life.simulation.as_ref().unwrap().actors {
+                        if let Some(i) = actor.target {
+                            assert!(!matches!(
+                                world::place(scene).sites[i].action,
+                                Action::Fish | Action::Water | Action::Skate
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -673,8 +960,9 @@ mod tests {
                 (Light::Dusk, true, 4),
                 (Light::Night, true, 6),
             ] {
-                life.replan(scene, light, weather, cycle);
-                for frame in &life.frames {
+                for tick in 0..END {
+                    let time = (cycle * END + tick) as f64 / HZ as f64;
+                    let frame = life.sample(scene, light, weather, time);
                     for (id, a) in frame.people.iter().enumerate().filter(|(_, p)| p.visible) {
                         assert!(
                             nav.contains(point(a.at)),

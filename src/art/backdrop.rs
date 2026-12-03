@@ -149,17 +149,19 @@ impl View {
         light: Light,
         life: &Frame,
         t: f64,
-        weather: bool,
+        cloud: f32,
     ) {
         let place = world::place(scene);
-        self.wind(c, light, t, weather);
+        self.wind(c, light, t, cloud);
         for &(x, y) in &self.glints {
             let seed = grain(x, y);
             let phase =
                 (t * (0.9 + f64::from(seed % 19) / 40.0) + f64::from(seed % 115) * 0.17).sin();
             if phase > 0.62 {
-                let alpha =
-                    ((phase - 0.61) * if light == Light::Night { 61.0 } else { 123.0 }) as u32;
+                let alpha = ((phase - 0.61)
+                    * (1.0 - 0.8 * f64::from(cloud))
+                    * if light == Light::Night { 61.0 } else { 123.0 })
+                    as u32;
                 let drift = ((t * 0.6 + f64::from(y) * 0.23).sin() * 3.0) as i32;
                 for dx in 0..=3 + (seed % 4) as i32 {
                     let at = (x + drift + dx, y);
@@ -258,11 +260,11 @@ impl View {
         }
     }
 
-    fn wind(&self, c: &mut Canvas, light: Light, t: f64, weather: bool) {
+    fn wind(&self, c: &mut Canvas, light: Light, t: f64, cloud: f32) {
         let gust = (t * 0.37).sin() * 0.35 + (t * 0.16 + 1.2).sin() * 0.65;
         for branch in &self.branches {
             let sway = (t * 1.75 + branch.phase).sin() * 0.6 + gust * 0.4;
-            let amount = (sway.abs() * if weather { 256.0 } else { 86.0 }) as u32;
+            let amount = (sway.abs() * (100.0 + f64::from(cloud) * 156.0)) as u32;
             let delta = if sway > 0.0 { 1 } else { -1 };
             for &(i, strength) in &branch.pixels {
                 let color = lit(self.base[i.saturating_add_signed(delta)], light);
@@ -395,7 +397,7 @@ fn fire(c: &mut Canvas, (x, y): Point, light: Light, fuel: u8, t: f64) {
     }
 }
 
-pub(super) fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f64) {
+pub(super) fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f64, snowfall: f32) {
     let snow = scene == Scene::Snow;
     if snow {
         for (id, &(x, y)) in [(220, 90), (271, 212), (568, 282)].iter().enumerate() {
@@ -420,7 +422,7 @@ pub(super) fn weather_particles(c: &mut Canvas, scene: Scene, light: Light, t: f
     } else {
         lit(0xe6c575, light)
     };
-    for i in 0..if snow { 169 } else { 24 } {
+    for i in 0..if snow { (snowfall * 650.0) as i32 } else { 24 } {
         let seed = grain(i, 94);
         let speed = 0.7 + f64::from(seed % 11) * 0.1;
         let drift = (t * 0.54 + f64::from(i)).sin();

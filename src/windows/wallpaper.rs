@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
 };
 use winviron::{
-    art::{Light, Moment, Scene, Settings, Viewport, render},
+    art::{Animation, Light, Moment, Scene, Settings, Viewport, WorldState},
     image::write_png,
 };
 
@@ -113,17 +113,26 @@ pub fn store_settings(folder: &Path, settings: Settings) -> io::Result<()> {
     fs::rename(temp, folder.join("settings.ini"))
 }
 
-pub fn export(path: &Path, settings: Settings, time: Moment, size: (u32, u32)) -> io::Result<()> {
+pub fn export(
+    path: &Path,
+    settings: Settings,
+    time: Moment,
+    size: (u32, u32),
+    state: WorldState,
+    seconds: f64,
+) -> io::Result<WorldState> {
     let (width, height) = size;
     let view = Viewport::cover(width, height);
-    let canvas = render(settings, time, time.phase(), view);
+    let mut animation = Animation::resume(state);
+    let canvas = animation.draw(settings, time, seconds, view);
     write_png(
-        &canvas,
+        canvas,
         view,
         width,
         height,
         BufWriter::new(File::create(path)?),
-    )
+    )?;
+    Ok(animation.snapshot())
 }
 
 pub fn apply(
@@ -131,7 +140,9 @@ pub fn apply(
     settings: Settings,
     time: Moment,
     size: (u32, u32),
-) -> Result<(), String> {
+    state: WorldState,
+    seconds: f64,
+) -> Result<WorldState, String> {
     fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let images = [
         folder.join("wallpaper-a.png"),
@@ -144,16 +155,17 @@ pub fn apply(
     };
     let next = &images[usize::from(modified(&images[0]) > modified(&images[1]))];
     let temp = folder.join("wallpaper.tmp");
-    let prepare = export(&temp, settings, time, size).and_then(|()| fs::rename(&temp, next));
-    if let Err(error) = prepare {
-        let _ = fs::remove_file(&temp);
-        return Err(error.to_string());
-    }
+    let state = export(&temp, settings, time, size, state, seconds)
+        .and_then(|state| fs::rename(&temp, next).map(|()| state))
+        .map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            error.to_string()
+        })?;
     if let Err(error) = set_desktop(next) {
         let _ = fs::remove_file(next);
         return Err(error);
     }
-    Ok(())
+    Ok(state)
 }
 
 fn set_desktop(path: &Path) -> Result<(), String> {

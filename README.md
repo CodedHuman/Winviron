@@ -2,20 +2,24 @@
 
 **Cozy procedural pixel art for your Windows desktop.**
 
-Winviron brings four animated, angled top-down pixel-art places to your Windows desktop. Each preset has its own terrain, with walkable surfaces, solid obstacles, and foreground objects that can hide passing residents.
+Winviron runs four small worlds behind your desktop icons. Each has a fixed landscape and a running simulation. Residents choose errands, share supplies, and change their plans when the weather turns.
 
-Weather, available supplies, and nearby residents influence what people do. Their actions leave visible changes in the world, from an empty market tray to a line of skate marks that fades in falling snow.
-
-![Live previews of the market, forest campsite, working farm, and skating pond](docs/living-scenes.webp)
+<p align="center">
+  <img src="docs/market-rain.webp" width="640" alt="A shower crosses Lantern Town. Shoppers open umbrellas, the striped market blind comes down, and the stall reopens after the rain.">
+  <br>
+  <em>Lantern Town through a passing shower. Recorded from the renderer, cropped and played at 8× speed.</em>
+</p>
 
 ## Scenes
 
 | Scene | What you’ll find |
 | --- | --- |
-| **[Lantern Town](docs/lantern-town.png)** | Shoppers carry groceries home, traders refill the market trays, and the awnings move in the breeze. |
-| **[Fernwood Trail](docs/fernwood-trail.png)** | Fish drift under the reflections, casts send ripples across the pond, and firewood keeps the campfire going. |
-| **[Bramble Meadow](docs/bramble-meadow.png)** | The creek turns the waterwheel while farmers water and harvest plants on the terraces. |
-| **[Snowfall Hollow](docs/snowfall-hollow.png)** | Skaters make laps on the ice, visitors gather around the fire, and fresh snow covers boot prints. |
+| **[Lantern Town](docs/lantern-town.png)** | Shoppers take groceries home. When heavy rain rolls in, a resident pulls the striped blind down over the produce. Trading resumes once someone opens the stall. |
+| **[Fernwood Trail](docs/fernwood-trail.png)** | Fish swim toward the bobber. A successful angler carries the catch to camp. Rain can put the fire out, leaving dinner on the spit until someone brings wood. |
+| **[Bramble Meadow](docs/bramble-meadow.png)** | Rain soaks the terraces and saves a watering trip. Farmers harvest, deliver produce, and sow depleted beds. Crops grow while the soil is damp. |
+| **[Snowfall Hollow](docs/snowfall-hollow.png)** | Skaters leave tracks that disappear under fresh snow. A squall sends residents indoors and builds a drift on the ramp that someone can shovel clear. |
+
+[Watch all four scenes](docs/living-scenes.webp)
 
 <p>
   <img src="docs/fernwood-trail.png" width="31%" alt="Fernwood Trail in daylight">
@@ -31,9 +35,11 @@ Winviron targets Windows 10 and 11. Download the **winviron-windows-x64** artifa
 2. Turn on **Live wallpaper** and click **Apply wallpaper**.
 3. Click **Hide to tray** to keep the wallpaper running. Double-click the tray icon to reopen Winviron, or right-click it and choose **Quit** to return to the last applied still.
 
+**Weather** runs locally. With it enabled from launch, the first shower starts about 20–45 seconds in. Snowfall Hollow gets flurries and heavier squalls instead. Watch the paths after a shower ends. Puddles linger and shrink as the ground dries. Switch Weather off for clear skies.
+
 The animated preview and wallpaper target 30 frames per second. The live wallpaper plays behind the desktop icons on the primary monitor on compatible Windows Explorer desktops. It pauses when a maximized or fullscreen foreground window covers that monitor. Secondary monitors use the still image. Winviron submits frames through DirectComposition, with a layered-window presenter as a fallback. The status shows when Windows starts accepting changing frames or when a fullscreen app pauses them. If presentation fails, Winviron reports the error and keeps the still wallpaper.
 
-**Refresh still** keeps a picture background updated when the clock, lighting, or weather changes. Use **Fill** in Windows **Settings → Personalization → Background** for the intended crop. **Save PNG** exports a still at the primary display’s aspect ratio, up to 3840 × 2160. Winviron remembers your last applied settings. Click **Apply wallpaper** after reopening to resume.
+**Refresh still** keeps a picture background updated when the clock, lighting, or weather changes. Use **Fill** in Windows **Settings → Personalization → Background** for the intended crop. **Save PNG** exports a still at the primary display’s aspect ratio, up to 3840 × 2160. Winviron remembers your last applied settings. The simulation starts fresh when you relaunch the app. Click **Apply wallpaper** after reopening to resume.
 
 Local lighting follows your clock. Day runs from 07:00–17:59, dusk from 05:00–06:59 and 18:00–19:59, and night from 20:00–04:59.
 
@@ -55,7 +61,7 @@ cargo run --release --locked --example render -- town night lantern-town.png 192
 cargo test --locked --all-targets
 ```
 
-The Rust renderer caches each preset’s backdrop, draws activities and effects into a reusable 640 × 360 frame, and scales it with nearest-neighbor sampling. See the [artwork and navigation notes](assets/README.md) for the artwork source and how scenery is registered with the simulation. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
+The simulation advances eight times per second and interpolates movement between ticks. The Rust renderer caches each preset’s backdrop, draws activities and effects into a reusable 640 × 360 frame, and scales it with nearest-neighbor sampling. See the [artwork and navigation notes](assets/README.md) for the artwork source and how scenery is registered with the simulation. The live surface presents frames directly, and a worker thread handles the still wallpaper files.
 
 ## License
 

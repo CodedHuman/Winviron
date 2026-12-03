@@ -466,7 +466,11 @@ impl Studio {
                 DT_LEFT,
             );
         } else if let Some(on) = toggle {
-            let (_, _, hint) = TOGGLES[id - WEATHER];
+            let hint = match (id, settings.scene) {
+                (WEATHER, Scene::Snow) => "Flurries and snow squalls",
+                (WEATHER, _) => "Passing showers and wind",
+                _ => TOGGLES[id - WEATHER].2,
+            };
             let w = self.layout.control(id).2;
             if focused || pressed {
                 rounded(

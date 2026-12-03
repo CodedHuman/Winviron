@@ -4,6 +4,7 @@ mod layouts;
 mod life;
 mod people;
 mod surfaces;
+mod weather;
 mod world;
 
 pub const WIDTH: i32 = 640;
@@ -202,6 +203,7 @@ pub struct Animation {
     background: Canvas,
     view: backdrop::View,
     life: life::Life,
+    ground: weather::Ground,
     frame: Canvas,
 }
 
@@ -212,12 +214,29 @@ impl Default for Animation {
             background: Canvas::new(),
             view: backdrop::View::default(),
             life: life::Life::default(),
+            ground: weather::Ground::default(),
             frame: Canvas::new(),
         }
     }
 }
 
+/// The running world without any display buffers. Each output can draw its
+/// own crop and clock while keeping errands, tracks and supplies intact.
+#[derive(Clone, Default)]
+pub struct WorldState(life::Life);
+
 impl Animation {
+    pub fn snapshot(&self) -> WorldState {
+        WorldState(self.life.clone())
+    }
+
+    pub fn resume(state: WorldState) -> Self {
+        Self {
+            life: state.0,
+            ..Self::default()
+        }
+    }
+
     pub fn current_frame(&self) -> &Canvas {
         &self.frame
     }
@@ -234,6 +253,9 @@ impl Animation {
         if self.key != Some(key) {
             self.view
                 .prepare(settings.scene, light, &mut self.background);
+            if self.key.is_none_or(|(scene, _)| scene != settings.scene) {
+                self.ground.prepare(settings.scene, &self.view);
+            }
             self.key = Some(key);
         }
         self.frame.pixels.copy_from_slice(&self.background.pixels);
@@ -242,6 +264,7 @@ impl Animation {
         } else {
             0.0
         };
+        let sky = weather::Weather::at(settings.scene, settings.weather, seconds);
         let life = self
             .life
             .sample(settings.scene, light, settings.weather, seconds);
@@ -254,23 +277,23 @@ impl Animation {
             seconds,
         );
         if settings.scene == Scene::Snow {
-            let (marks, time) = self.life.prints(seconds, settings.weather);
-            surfaces::tracks(
-                &mut self.frame,
-                &self.view,
-                light,
-                marks,
-                time,
-                settings.weather,
-            );
+            surfaces::tracks(&mut self.frame, &self.view, light, self.life.prints());
         }
+        self.ground.paint(
+            &mut self.frame,
+            &self.view,
+            light,
+            sky,
+            &life.people,
+            seconds,
+        );
         self.view.atmosphere(
             &mut self.frame,
             settings.scene,
             light,
             &life,
             seconds,
-            settings.weather,
+            sky.cloud,
         );
         people::draw(
             &mut self.frame,
@@ -279,9 +302,13 @@ impl Animation {
             &life.people,
             seconds,
             settings.scene == Scene::Snow,
+            sky.rain,
         );
-        if settings.weather {
-            backdrop::weather_particles(&mut self.frame, settings.scene, light, seconds);
+        sky.shade(&mut self.frame);
+        if sky.rain > 0.0 {
+            weather::rain(&mut self.frame, light, seconds, sky.rain);
+        } else if settings.weather {
+            backdrop::weather_particles(&mut self.frame, settings.scene, light, seconds, sky.snow);
         }
         if settings.clock {
             clock::paint(&mut self.frame, moment, viewport);
@@ -315,6 +342,25 @@ fn mix(a: Color, b: Color, amount: u32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applying_mid_storm_preserves_the_running_world() {
+        let mut preview = Animation::default();
+        let mut settings = Settings {
+            scene: Scene::Meadow,
+            weather: false,
+            ..Settings::default()
+        };
+        preview.draw(settings, Moment::SAMPLE, 48.0, Viewport::FULL);
+        settings.weather = true;
+        preview.draw(settings, Moment::SAMPLE, 50.0, Viewport::FULL);
+        let mut desktop = Animation::resume(preview.snapshot());
+        for t in [50.0, 54.75, 60.0] {
+            let a = preview.draw(settings, Moment::SAMPLE, t, Viewport::FULL);
+            let b = desktop.draw(settings, Moment::SAMPLE, t, Viewport::FULL);
+            assert!(a.pixels == b.pixels);
+        }
+    }
 
     #[test]
     fn presets_are_repeatable_and_distinct() {

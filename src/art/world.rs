@@ -26,6 +26,9 @@ pub(super) enum Action {
     Warm,
     Skate,
     Watch,
+    Blind,
+    Sow,
+    Shovel,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +87,7 @@ pub(super) struct Place {
     pub water: &'static [&'static [Point]],
     pub cover: &'static [Cover],
     pub solid: &'static [&'static [Point]],
+    pub shelter: Point,
     pub homes: [Point; CAST],
     pub sites: &'static [Site],
     pub windows: &'static [Point],
@@ -111,10 +115,15 @@ pub(super) fn inside((x, y): Point, polygon: &[Point]) -> bool {
     crossings
 }
 
+pub(super) fn fishing_float((x, y): Point, t: f64) -> Point {
+    (x + 42, y + 10 + (t * 2.4).sin().round() as i32)
+}
+
 pub(super) fn point(pos: Position) -> Point {
     (pos.0.round() as i32, pos.1.round() as i32)
 }
 
+#[derive(Clone)]
 pub(super) struct Nav {
     walk: Vec<bool>,
 }

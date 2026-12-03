@@ -4,6 +4,12 @@ Each 640 × 360 PNG was made as an original whole-scene background using built-i
 
 The hand-authored coordinates in [layouts.rs](../src/art/layouts.rs) define walkable surfaces, solid footprints, and the foreground silhouettes that cover actors at ground level. Bridge and dock railings use sloped depth so their projected height follows the artwork. [surfaces.rs](../src/art/surfaces.rs) places moving fabric, market stock, water, the mill wheel, crop patches, and tracks in the same coordinate system.
 
+[life.rs](../src/art/life.rs) advances the world at eight ticks per second. Residents reserve destinations, move along clear routes, and carry items between jobs. The same state drives what appears on the stall, the cooking spit, the farm terraces, and the ice. Applying the wallpaper copies the simulation so each display surface can render its own crop.
+
+[weather.rs](../src/art/weather.rs) supplies the same conditions to the simulation and renderer. Each 165-second interval has a locally determined onset, duration and intensity. The ground mask combines walkable terrain with the underlying palette. Shallow basins collect water, catch raindrops, and react to footsteps. In the winter scene, snowfall changes travel speed on the ramp and how quickly tracks disappear.
+
+The landscape and interaction sites are fixed. To add a usable object, register its approach point and facing direction, give residents a reason to visit, and draw its changing state. Simulation history lives in memory. Switching scenes or seeking far ahead reconstructs recent activity with a bounded warm-up.
+
 When revising the art, review the walkable surface, the footprint of each obstacle, and the projected silhouette separately at 640 × 360. The tests check reachable destinations, resident spacing, known obstacle footprints and foreground edges, and changes to scene state.
 
 ## Generation prompts

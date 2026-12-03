@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     },
 };
 use windows_sys::core::BOOL;
-use winviron::art::{Animation, Canvas, Moment, Settings, Viewport, WIDTH};
+use winviron::art::{Animation, Canvas, Moment, Settings, Viewport, WIDTH, WorldState};
 
 use super::wallpaper::wide;
 pub(super) use present::Backend;
@@ -116,6 +116,7 @@ impl LiveWallpaper {
         now: Moment,
         time: f64,
         force_layered: bool,
+        state: &WorldState,
     ) -> io::Result<Self> {
         let hosts = find_hosts()?;
         let mut error = io::Error::other("Explorer has not created a wallpaper layer");
@@ -129,7 +130,7 @@ impl LiveWallpaper {
                 continue;
             }
             for backend in backends.into_iter().flatten() {
-                match Self::attach_to(host, backend, instance, settings, now, time) {
+                match Self::attach_to(host, backend, instance, settings, now, time, state) {
                     Ok(live) => return Ok(live),
                     Err(reason) => error = reason,
                 }
@@ -145,6 +146,7 @@ impl LiveWallpaper {
         settings: Settings,
         now: Moment,
         time: f64,
+        state: &WorldState,
     ) -> io::Result<Self> {
         // Keep the attachment in Explorer's DPI mode without changing the preview.
         let _desktop_dpi = DpiContext::match_parent(host.parent);
@@ -152,7 +154,7 @@ impl LiveWallpaper {
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
         let view = Viewport::cover(width as u32, height as u32);
-        let mut animation = Box::new(Animation::default());
+        let mut animation = Box::new(Animation::resume(state.clone()));
         animation.draw(settings, now, time, view);
         unsafe {
             let class_name = wide(CLASS);
@@ -676,6 +678,7 @@ mod tests {
                 settings,
                 Moment::SAMPLE,
                 0.0,
+                &WorldState::default(),
             );
             if let Ok(mut live) = result {
                 assert_eq!(GetParent(live.window), parent);

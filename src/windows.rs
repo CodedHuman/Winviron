@@ -35,7 +35,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
-use winviron::art::{Animation, Light, Moment, Scene, Settings, Viewport};
+use winviron::art::{Animation, Light, Moment, Scene, Settings, Viewport, WorldState};
 
 const TITLE: &str = "Winviron";
 const CLASS: &str = "WinvironDesktopWindow";
@@ -76,7 +76,7 @@ struct Applied {
 struct Job {
     request: Applied,
     explicit: bool,
-    result: Receiver<Result<Option<String>, String>>,
+    result: Receiver<Result<(WorldState, Option<String>), String>>,
     thread: JoinHandle<()>,
 }
 
@@ -88,6 +88,7 @@ struct App {
     studio: Studio,
     settings: Settings,
     preview: Animation,
+    applied_state: WorldState,
     start_time: Instant,
     now: Moment,
     live: Option<live::LiveWallpaper>,
@@ -242,6 +243,7 @@ impl App {
             studio: Studio::new(window, instance, scale),
             settings,
             preview: Animation::default(),
+            applied_state: WorldState::default(),
             start_time: Instant::now(),
             now,
             live: None,
@@ -333,6 +335,7 @@ impl App {
                 self.now,
                 self.start_time.elapsed().as_secs_f64(),
                 self.live_force_layered,
+                &self.applied_state,
             ) {
                 Ok(live) => self.live = Some(live),
                 Err(error) => {
@@ -466,6 +469,12 @@ impl App {
             return;
         }
         let window = self.window as usize;
+        let seconds = self.start_time.elapsed().as_secs_f64();
+        let state = if explicit {
+            self.preview.snapshot()
+        } else {
+            self.applied_state.clone()
+        };
         let (send, result) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("winviron-wallpaper".into())
@@ -473,7 +482,14 @@ impl App {
                 let output = wallpaper::folder()
                     .map_err(|error| error.to_string())
                     .and_then(|folder| {
-                        wallpaper::apply(&folder, request.settings, now, request.size)?;
+                        let state = wallpaper::apply(
+                            &folder,
+                            request.settings,
+                            now,
+                            request.size,
+                            state,
+                            seconds,
+                        )?;
                         let settings_error = if explicit {
                             wallpaper::store_settings(&folder, request.settings)
                                 .err()
@@ -481,7 +497,7 @@ impl App {
                         } else {
                             None
                         };
-                        Ok(settings_error)
+                        Ok((state, settings_error))
                     });
                 let _ = send.send(output);
                 unsafe {
@@ -526,8 +542,9 @@ impl App {
             InvalidateRect(button, null(), 0);
         }
         match result {
-            Ok(Ok(warning)) => {
+            Ok(Ok((state, warning))) => {
                 self.applied = Some(job.request);
+                self.applied_state = state;
                 if job.explicit {
                     self.now = local_time();
                     self.live = None;
@@ -570,6 +587,9 @@ impl App {
 
     fn export(&self) {
         let settings = self.settings;
+        let seconds = self.start_time.elapsed().as_secs_f64();
+        let state = self.preview.snapshot();
+        let now = self.now;
         let filename = format!("winviron-{}.png", settings.scene.key());
         let name = wide(filename);
         let mut buffer = vec![0_u16; 32768];
@@ -597,8 +617,8 @@ impl App {
             .position(|&ch| ch == 0)
             .unwrap_or(buffer.len());
         let path = PathBuf::from(OsString::from_wide(&buffer[..end]));
-        match wallpaper::export(&path, settings, local_time(), screen_size()) {
-            Ok(()) => self.status("PNG saved."),
+        match wallpaper::export(&path, settings, now, screen_size(), state, seconds) {
+            Ok(_) => self.status("PNG saved."),
             Err(error) => self.status(&format!("Could not save PNG. {error}")),
         }
     }

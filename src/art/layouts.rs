@@ -267,8 +267,10 @@ pub(super) static TOWN: Place = Place {
         ],
         &[(575, 270), (639, 251), (639, 359), (596, 359), (565, 300)],
     ],
+    shelter: (260, 126),
     homes: [(574, 1), (1, 206), (572, 359), (260, 126)],
     sites: &[
+        Site::new((424, 225), (427, 187), Blind),
         Site::new((397, 223), (397, 210), Stock),
         Site::new((545, 246), (549, 222), Collect),
         Site::new((470, 238), (473, 222), Browse),
@@ -518,6 +520,7 @@ pub(super) static FOREST: Place = Place {
             (225, 252),
         ],
     ],
+    shelter: (129, 214),
     homes: [(1, 345), (389, 1), (129, 214), (397, 1)],
     sites: &[
         Site::new((308, 188), (350, 198), Fish),
@@ -713,8 +716,11 @@ pub(super) static MEADOW: Place = Place {
             (587, 210),
         ],
     ],
+    shelter: (177, 197),
     homes: [(177, 197), (594, 1), (323, 359), (602, 247)],
     sites: &[
+        Site::new((486, 72), (501, 75), Sow),
+        Site::new((347, 199), (341, 208), Sow).in_bed(1),
         Site::new((473, 94), (491, 96), Water),
         Site::new((486, 72), (501, 75), Harvest),
         Site::new((347, 199), (341, 208), Harvest).in_bed(1),
@@ -992,6 +998,7 @@ pub(super) static SNOW: Place = Place {
             (408, 282),
         ],
     ],
+    shelter: (131, 114),
     homes: [(131, 114), (13, 359), (109, 114), (561, 269)],
     sites: &[
         Site::new((174, 224), (151, 226), Warm),
@@ -1002,6 +1009,7 @@ pub(super) static SNOW: Place = Place {
         Site::new((482, 236), (539, 195), Skate),
         Site::new((526, 167), (470, 157), Skate),
         Site::new((426, 155), (386, 177), Skate),
+        Site::new((378, 257), (386, 247), Shovel),
         Site::new((349, 288), (387, 246), Watch),
         Site::new((177, 246), (195, 251), Chat),
         Site::new((199, 261), (177, 246), Chat),
